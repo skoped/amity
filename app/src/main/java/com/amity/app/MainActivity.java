@@ -29,12 +29,14 @@ import android.widget.Toast;
 
 import com.amity.app.core.AmityConfig;
 import com.amity.app.core.DeviceReport;
+import com.amity.app.core.GateCheck;
 import com.amity.app.core.ImageStore;
 import com.amity.app.core.Setup;
 import com.amity.app.core.Vm;
 import com.amity.app.core.VmSettings;
 import com.amity.app.ui.Ui;
 
+import java.io.File;
 import java.util.List;
 import java.util.Locale;
 
@@ -52,6 +54,11 @@ public class MainActivity extends Activity {
     private LinearLayout deviceRows;
     private TextView deviceSummary;
     private TextView deviceWarnings;
+    private Button gateButton;
+    private TextView gateStatus;
+    private TextView gateDetail;
+    private TextView gateOutput;
+    private boolean gateRunning;
     private TextView footer;
 
     private DeviceReport report;
@@ -109,6 +116,7 @@ public class MainActivity extends Activity {
         content.addView(buildHeader());
         content.addView(buildSetupCard(), Ui.lpMatchTop(18, this));
         content.addView(buildDeviceCard(), Ui.lpMatchTop(14, this));
+        content.addView(buildGateCard(), Ui.lpMatchTop(14, this));
         content.addView(buildVmCard(), Ui.lpMatchTop(14, this));
         content.addView(buildRealityCard(), Ui.lpMatchTop(14, this));
         content.addView(buildLinksCard(), Ui.lpMatchTop(14, this));
@@ -232,6 +240,43 @@ public class MainActivity extends Activity {
         return card;
     }
 
+    private View buildGateCard() {
+        LinearLayout card = Ui.card(this);
+        card.addView(Ui.eyebrow(this, "Native route  ·  M0 gate probe", Ui.TEAL));
+        card.addView(Ui.text(this, "Syscall gate check", 19, Ui.TEXT, true), Ui.lpMatchTop(8, this));
+
+        TextView body = Ui.text(this,
+                "Tests the mechanism behind the native-execution research (the iDroid / Droidmony approach): "
+                        + "Amity starts a tiny arm64 probe as its own child process. The probe installs a seccomp "
+                        + "filter that traps its own syscalls, catches the trap, and passes each call on. If that "
+                        + "works here, an ordinary app sandbox can host a syscall shim.\n\n"
+                        + "This does not run OpenHarmony and does not change the virtual machine.",
+                13.5f, Ui.MUTED, false);
+        card.addView(body, Ui.lpMatchTop(9, this));
+
+        gateButton = Ui.button(this, "Run gate check", true);
+        gateButton.setOnClickListener(v -> runGateCheck());
+        card.addView(gateButton, Ui.lpMatchTop(14, this));
+
+        gateStatus = Ui.text(this, "", 15, Ui.TEXT, true);
+        gateStatus.setVisibility(View.GONE);
+        card.addView(gateStatus, Ui.lpMatchTop(12, this));
+
+        gateDetail = Ui.text(this, "", 12.5f, Ui.MUTED, false);
+        gateDetail.setVisibility(View.GONE);
+        card.addView(gateDetail, Ui.lpMatchTop(4, this));
+
+        gateOutput = Ui.text(this, "", 11.5f, Ui.MUTED, false);
+        gateOutput.setTypeface(Typeface.MONOSPACE);
+        gateOutput.setLineSpacing(Ui.dp(this, 2), 1.08f);
+        gateOutput.setTextIsSelectable(true);
+        gateOutput.setPadding(Ui.dp(this, 12), Ui.dp(this, 10), Ui.dp(this, 12), Ui.dp(this, 10));
+        gateOutput.setBackground(Ui.stroke(Ui.BG_DEEP, Ui.BORDER, this, 12));
+        gateOutput.setVisibility(View.GONE);
+        card.addView(gateOutput, Ui.lpMatchTop(10, this));
+        return card;
+    }
+
     private View buildVmCard() {
         LinearLayout card = Ui.card(this);
         card.addView(Ui.eyebrow(this, "Virtual machine", Ui.ACCENT));
@@ -262,8 +307,9 @@ public class MainActivity extends Activity {
                         + "• No root, flashing or Android changes. The image lives in Amity's private storage.\n\n"
                         + "• TCG is slow: expect a long first boot and a laggy desktop. Audio, GPU acceleration, "
                         + "camera, sensors and Wi-Fi bridging are not implemented in this alpha.\n\n"
-                        + "• iDroid is not a Linux launcher: it implements Apple's XNU syscall layer. OpenHarmony "
-                        + "already uses Linux syscalls, so the hard part is its device drivers and Android's app sandbox.",
+                        + "• Native execution is researched but not implemented. The gate check above only tests the "
+                        + "syscall-shim mechanism (the iDroid / Droidmony approach) inside Amity's own sandbox; it "
+                        + "does not run OpenHarmony natively.",
                 13.5f, Ui.MUTED, false);
         card.addView(body, Ui.lpMatchTop(9, this));
         return card;
@@ -384,6 +430,77 @@ public class MainActivity extends Activity {
         }
         VmSettings.setResolutionIndex(this, (VmSettings.resolutionIndex(this) + 1) % VmSettings.RESOLUTIONS.length);
         refreshUi();
+    }
+
+    private void runGateCheck() {
+        if (gateRunning) return;
+        gateRunning = true;
+        gateButton.setEnabled(false);
+        gateButton.setText("Running gate check…");
+        gateStatus.setVisibility(View.GONE);
+        gateDetail.setVisibility(View.GONE);
+        gateOutput.setVisibility(View.GONE);
+
+        final File binary = GateCheck.probeBinary(new File(getApplicationInfo().nativeLibraryDir));
+        final File workDir = getCacheDir();
+        final int parentPid = android.os.Process.myPid();
+        Thread t = new Thread(() -> {
+            final GateCheck.Result result = GateCheck.run(binary, workDir);
+            handler.post(() -> showGateResult(result, parentPid));
+        }, "ohgate");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void showGateResult(GateCheck.Result result, int parentPid) {
+        if (isFinishing() || isDestroyed()) return;
+        gateRunning = false;
+        gateButton.setEnabled(true);
+        gateButton.setText("Run gate check again");
+
+        int color;
+        String detail;
+        switch (result.verdict) {
+            case WORKS:
+                color = Ui.OK;
+                detail = "Exit code 0  ·  ran as a child of Amity (pid " + parentPid
+                        + "), inside the same sandbox as the app";
+                break;
+            case REFUSED:
+                color = Ui.ERR;
+                detail = result.exitCode == GateCheck.EXIT_GATE_REFUSED
+                        ? "Exit code 2  ·  the sandbox refused the probe's seccomp filter, or the probe could not install its SIGSYS handler"
+                        : "Exit code " + result.exitCode + "  ·  the child was killed by SIGSYS (signal 31): the trap could not be handled";
+                break;
+            case MISSING:
+                color = Ui.WARN;
+                detail = GateCheck.PROBE_LIB + " was not found in " + getApplicationInfo().nativeLibraryDir
+                        + ". This build was packaged without the probe.";
+                break;
+            case TIMEOUT:
+                color = Ui.WARN;
+                detail = "No result after " + GateCheck.TIMEOUT_SECONDS + " seconds; the probe was stopped.";
+                break;
+            default:
+                color = Ui.ERR;
+                detail = result.exitCode >= 0
+                        ? "Exit code " + result.exitCode + "  ·  the probe ran but a check failed"
+                        : "The probe process could not be started";
+                break;
+        }
+        gateStatus.setText(result.headline());
+        gateStatus.setTextColor(color);
+        gateStatus.setVisibility(View.VISIBLE);
+        gateDetail.setText(detail);
+        gateDetail.setVisibility(View.VISIBLE);
+
+        String out = result.output == null ? "" : result.output.trim();
+        if (out.isEmpty()) {
+            gateOutput.setVisibility(View.GONE);
+        } else {
+            gateOutput.setText(out);
+            gateOutput.setVisibility(View.VISIBLE);
+        }
     }
 
     private void refreshDevice() {

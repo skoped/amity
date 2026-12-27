@@ -33,7 +33,7 @@ fi
 
 mkdir -p "$out"
 "$cc" --target=aarch64-linux-android28 -static -O2 -Wall -Wextra -fno-stack-protector -s \
-  -ffunction-sections -fdata-sections -Wl,--gc-sections \
+  -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-z,max-page-size=16384 \
   -o "$out/ohgate" "$here/ohgate/ohgate.c"
 echo "build-ohgate: built $out/ohgate with $("$cc" --version | head -n 1)"
 ls -l "$out/ohgate"

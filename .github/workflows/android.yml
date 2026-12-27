@@ -44,16 +44,46 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Make scripts executable
-        run: chmod +x gradlew scripts/fetch-engine.sh
+        run: chmod +x gradlew scripts/fetch-engine.sh native/build-ohgate.sh
 
       - name: Fetch pinned QEMU engine (GPL-2.0, verified by SHA-256)
         run: scripts/fetch-engine.sh
+
+      # The syscall-gate probe is built here, not stored in git: it is packaged as
+      # libohgate.so so Android extracts it into nativeLibraryDir with an executable label.
+      - name: Build ohgate gate probe and package it as libohgate.so
+        run: |
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ -z "${ANDROID_NDK_HOME:-}" ] || [ ! -d "${ANDROID_NDK_HOME:-}" ]; then
+            if [ -d "$SDK/ndk" ] && [ -n "$(ls -A "$SDK/ndk" 2>/dev/null)" ]; then
+              ANDROID_NDK_HOME="$SDK/ndk/$(ls "$SDK/ndk" | sort -V | tail -n 1)"
+            else
+              SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+              if [ ! -x "$SDKMANAGER" ]; then SDKMANAGER="$(command -v sdkmanager)"; fi
+              yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+              "$SDKMANAGER" --install "ndk;27.2.12479018"
+              ANDROID_NDK_HOME="$SDK/ndk/27.2.12479018"
+            fi
+            export ANDROID_NDK_HOME
+          fi
+          echo "Using NDK at $ANDROID_NDK_HOME"
+          native/build-ohgate.sh
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          cp native/ohgate/build/ohgate app/src/main/jniLibs/arm64-v8a/libohgate.so
+          ls -l app/src/main/jniLibs/arm64-v8a/libohgate.so
 
       - name: Run unit tests
         run: ./gradlew testDebugUnitTest --console=plain
 
       - name: Build debug and release APKs
         run: ./gradlew assembleDebug assembleRelease --console=plain
+
+      - name: Check the release APK carries the probe and the QEMU engine
+        run: |
+          LISTING="$(unzip -l app/build/outputs/apk/release/app-release.apk)"
+          echo "$LISTING" | grep -q "lib/arm64-v8a/libohgate.so" || { echo "libohgate.so missing from APK"; exit 1; }
+          echo "$LISTING" | grep -q "lib/arm64-v8a/libqemu-system-aarch64.so" || { echo "libqemu-system-aarch64.so missing from APK"; exit 1; }
+          echo "$LISTING" | grep "lib/arm64-v8a/"
 
       - name: Upload unit test report
         if: always()

@@ -198,7 +198,7 @@ Each milestone is useful without the next, and each is testable on a phone.
 
 | # | Milestone | What it proves |
 | --- | --- | --- |
-| **M0** | `ohgate` probe: guest code executes `svc` from its own range, the seccomp filter traps it, the `SIGSYS` handler re-issues the call outside the filter and returns the result; a non-trapped syscall still passes straight through | Android's sandbox permits the iDroid mechanism on the phone (it is iDroid's `spikes/p0probe.c` step) — **probe written and cross-compiled in this change; not yet run on a phone** |
+| **M0** | `ohgate` probe: guest code executes `svc` from its own range, the seccomp filter traps it, the `SIGSYS` handler re-issues the call outside the filter and returns the result; a non-trapped syscall still passes straight through | Android's sandbox permits the iDroid mechanism on the phone (it is iDroid's `spikes/p0probe.c` step) — **probe written and cross-compiled; since 0.2.0-alpha.1 packaged in the APK and runnable from the app's "Run gate check" button — not yet run on a phone** |
 | **M1** | Guest root materialised in app storage; one unmodified musl binary from the image runs ("hello, musl binary") | The ELF loader, path rewrite and `fork`/`exec` model work |
 | **M2** | `init` runs far enough to log; parameter service answers | The virtualisation of `mount`/`mknod`/`setuid` is good enough for the real PID 1 |
 | **M3** | `samgr`, `foundation`, `render_service` start; the first frame reaches the app's Surface (CPU copy); touch arrives through the synthetic input device | The OH system services tolerate the shim; display and input links exist |
@@ -206,7 +206,7 @@ Each milestone is useful without the next, and each is testable on a phone.
 | **M5** | `libvk_amity.so` ICD + `vk-host`: `render_service` composes on the phone's GPU | The "Metal → Vulkan" equivalent is done, with Vulkan on both sides |
 | **M6** | Audio, sensors, battery, camera | Device bridges done |
 
-## 6. What is in this change
+## 6. What is in Amity so far
 
 - `docs/NATIVE-RUNTIME.md` — this document.
 - `native/ohgate/ohgate.c` — the M0 probe: a small static arm64 program that installs a
@@ -214,13 +214,23 @@ Each milestone is useful without the next, and each is testable on a phone.
   re-issuing the system call from the shim's own (untrapped) code and writing the result back
   through `ucontext`, and checks that a guest `getpid` equals the host `getpid` while a
   non-guest syscall is not trapped.
-- `native/build-ohgate.sh` — builds it with the NDK (`aarch64-linux-android`, static).
-  CI compiles it on every push; the probe is intentionally **not** shipped in the APK until
-  it has been run on a phone.
+- `native/build-ohgate.sh` — builds it with the NDK (`aarch64-linux-android`, static,
+  linked with `-z max-page-size=16384` so it is loadable on 16 KB-page devices).
+- Since **0.2.0-alpha.1** the probe is packaged in the APK as
+  `lib/arm64-v8a/libohgate.so` (the same nativeLibraryDir trick as the QEMU engine) and
+  the home screen's *Syscall gate check* card runs it as a direct child of the Amity app
+  process (`GateCheck.java`). Because the child inherits the app's seccomp filter and
+  SELinux domain, the result says whether the Android app sandbox permits the gate — not
+  merely whether the kernel does. Verdicts: *Gate works inside Amity's sandbox* (exit 0 and
+  `ohgate: ALL OK`), *The sandbox refused the gate* (exit 2, or killed by `SIGSYS` =
+  exit 159), *Gate check failed*, *Probe is not in this build*, *Probe timed out* (20 s).
+  CI builds the probe and checks that the release APK carries it.
 
-What is **not** verified here: the probe has been compiled but never executed (this
-workspace has no arm64 Android device or runtime). Its "ALL OK" line is the first thing to
-look for in `adb logcat` when someone runs it on a phone; see the script's usage text.
+What is **not** verified: the probe has been compiled, inspected and unit-tested through its
+Java wrapper, but **never executed** — this workspace has no arm64 Android device or runtime.
+Running it from `adb shell` (`/data/local/tmp/ohgate`) tests the mechanism as the `shell`
+user, which is looser than an app; the in-app gate check is the decisive test. No OpenHarmony
+userland has been run through a shim yet; M1–M6 are future work.
 
 ## 7. Sources
 

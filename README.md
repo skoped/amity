@@ -10,9 +10,12 @@ QEMU engine.
 > generic `virt` ARM64 machine and OpenHarmony boots inside it. No root, no flashing, no
 > changes to Android.
 
-**Status:** `0.1.0-alpha.1` — early developer preview. The APK builds and its unit tests pass,
-but it has **not yet been booted on a physical arm64 phone** by the maintainers. The upstream
-image does not claim to be boot-tested either (details below).
+**Status:** `0.2.0-alpha.1` — early developer preview. New in this alpha: a **syscall gate check**
+on the home screen, which runs a small research probe inside Amity's own app sandbox to test
+whether Android permits the syscall-shim mechanism behind the native-execution research (see
+[docs/NATIVE-RUNTIME.md](docs/NATIVE-RUNTIME.md)). The APK builds and its unit tests pass, but
+neither the VM nor the probe has been **run on a physical arm64 phone** by the maintainers. The
+upstream image does not claim to be boot-tested either (details below).
 
 ---
 
@@ -25,6 +28,11 @@ image does not claim to be boot-tested either (details below).
 - **Runs it:** a foreground service starts a bundled QEMU 11.1.3 (`qemu-system-aarch64`,
   arm64-v8a) with the same machine and devices as the upstream launcher, then the app connects
   to QEMU's local VNC socket and shows the framebuffer with touch and keyboard input.
+- **Probes the native route (M0):** **Run gate check** starts `libohgate.so`, a tiny arm64 probe,
+  as Amity's own child process so it inherits the app's seccomp filter and SELinux domain. The
+  probe traps syscalls made from its guest code section with `SECCOMP_RET_TRAP`, re-issues them
+  from the `SIGSYS` handler and compares a guest `getpid` with the host's. This tests the
+  mechanism only; it does not run OpenHarmony natively.
 - **Tells the truth:** the UI labels the VM as `QEMU VM / TCG · NOT NATIVE` and explains what
   is and is not emulated.
 
@@ -35,6 +43,7 @@ image does not claim to be boot-tested either (details below).
 | Amity app | This repository (GPL-2.0) | Built from source / Releases APK | Android UI, downloader, extractor, VNC client |
 | QEMU engine | [Qemu_Android](https://github.com/OakHerculesTurkey/Qemu_Android) `v0.2.1` | Fetched at **build** time by `scripts/fetch-engine.sh`, bundled in the APK | `qemu-system-aarch64` 11.1.3 for Android arm64, shipped as `lib/arm64-v8a/libqemu-system-aarch64.so` |
 | QEMU keymaps | Same release | Bundled in the APK | 34 keymap tables, extracted to app storage on first run |
+| ohgate probe | This repository (`native/ohgate/ohgate.c`, GPL-2.0) | Built at **build** time by `native/build-ohgate.sh`, packaged in the APK | Static arm64 test program for the M0 gate check, shipped as `lib/arm64-v8a/libohgate.so` and run only when you tap **Run gate check** (not OpenHarmony) |
 | OpenHarmony image | [harmony-contrib/ohos-qemu](https://github.com/harmony-contrib/ohos-qemu) `v20261213`, `openharmony-qemu-arm64-arm64_virt-phone.tar.gz` | Downloaded on the **device** from GitHub when you tap setup | OpenHarmony 7.0 (Release baseline) arm64 phone image: kernel, ramdisk, updater, system, vendor, sys_prod, chip_prod, userdata |
 
 QEMU is a real, executed Linux binary; the guest CPU is emulated by QEMU's TCG interpreter.
@@ -43,9 +52,10 @@ QEMU is a real, executed Linux binary; the guest CPU is emulated by QEMU's TCG i
 
 | Check | Result |
 | --- | --- |
-| JVM unit tests (`./gradlew testDebugUnitTest`) | **27 / 27 pass** — downloader resume, retry, HTTP 416 recovery, checksum parsing; tar extraction safety (traversal, escaping symlinks, long names, hard links); QEMU argv, drive order, kernel cmdline; RFB 3.3/3.8 client sessions; modifier-key state |
+| JVM unit tests (`./gradlew testDebugUnitTest`) | **35 / 35 pass** — downloader resume, retry, HTTP 416 recovery, checksum parsing; tar extraction safety (traversal, escaping symlinks, long names, hard links); QEMU argv, drive order, kernel cmdline; RFB 3.3/3.8 client sessions; modifier-key state; gate-check verdicts (ALL OK line, refused, killed by SIGSYS, missing probe, output cap) |
 | Debug and release APK build | **Pass**; release APK is signed with the Android debug key (see below) |
-| APK content | Verified: engine binary present and stored uncompressed, 34 keymaps, `extractNativeLibs=true`, arm64-v8a only, expected permissions and foreground-service types |
+| APK content | Verified: probe (`lib/arm64-v8a/libohgate.so`) and engine binary present, 34 keymaps, `extractNativeLibs=true`, arm64-v8a only, expected permissions and foreground-service types |
+| Gate check on a phone | **Not verified** — the probe has been compiled, inspected and unit-tested through its Java wrapper, but never executed (no arm64 device was available). The expected result is *Gate works inside Amity's sandbox* |
 | Running on a physical arm64 phone | **Not verified** — no arm64 device was available in the environment where this alpha was built |
 | OpenHarmony reaching the desktop / touch / keyboard input in the guest | **Not verified** |
 | Upstream image "boot tested" | **No.** The image's own manifest sets `new_package_boot_tested`, `runtime_behavior_tested` and `first_artifact_behavior_gate_passed` to `false`, and the ohos-qemu README says runtime validation for the migrated source graph is deferred |
@@ -64,9 +74,12 @@ screen) is the most useful contribution right now. See [Feedback](#feedback).
 
 ## Install and first run
 
-1. Download `amity-0.1.0-alpha.1.apk` from the [Releases](../../releases) page and install it
+1. Download `amity-0.2.0-alpha.1.apk` from the [Releases](../../releases) page and install it
    (you will need to allow installing unknown apps for your browser/file manager).
-2. Open Amity. The home screen shows what your device can do and any warnings.
+2. Open Amity. The home screen shows what your device can do and any warnings. Optional: tap
+   **Run gate check** in the *Syscall gate check* card. It takes a moment and reports either
+   *Gate works inside Amity's sandbox* (the card also shows the probe's own lines), *The sandbox
+   refused the gate*, or why the check failed. No root or extra setting is needed for this check.
 3. Tap **Download & set up OpenHarmony**. Keep the app running in the background; a notification
    shows progress. Amity fetches `SHA256SUMS` from the release, confirms it still names the hash
    pinned in this build, downloads, verifies SHA-256, and unpacks. A failed download can be
@@ -111,10 +124,17 @@ cd amity
 #    On Windows use Git Bash: "C:/Program Files/Git/bin/bash.exe" scripts/fetch-engine.sh
 scripts/fetch-engine.sh
 
-# 2. Point Gradle at your Android SDK (or export ANDROID_HOME).
+# 2. Build the gate-check probe and package it as libohgate.so (needs an Android NDK, r26+;
+#    found via ANDROID_NDK_HOME or under <sdk>/ndk/). Without this the APK still builds and the
+#    gate check reports "Probe is not in this build". On Windows use Git Bash for these too.
+native/build-ohgate.sh
+mkdir -p app/src/main/jniLibs/arm64-v8a
+cp native/ohgate/build/ohgate app/src/main/jniLibs/arm64-v8a/libohgate.so
+
+# 3. Point Gradle at your Android SDK (or export ANDROID_HOME).
 echo "sdk.dir=/path/to/Android/Sdk" > local.properties
 
-# 3. Test and build.
+# 4. Test and build.
 ./gradlew testDebugUnitTest assembleDebug
 ```
 
@@ -123,7 +143,9 @@ echo "sdk.dir=/path/to/Android/Sdk" > local.properties
 - `scripts/fetch-engine.sh --force` re-downloads the engine. Set `AMITY_ENGINE_CACHE` to reuse a
   verified download.
 - CI ([.github/workflows/android.yml](.github/workflows/android.yml)) runs the same steps:
-  fetch engine, unit tests, `assembleRelease`, upload the APK artifact.
+  fetch engine, build the probe into `libohgate.so`, unit tests, `assembleRelease`, check that
+  the APK carries both native files, upload the APK artifact. A second job builds the probe on
+  its own.
 
 **Signing:** the alpha release is **debug-signed**. Anyone can rebuild it from this repository.
 Replace the signing configuration with a real keystore before distributing it more widely.
@@ -185,7 +207,7 @@ app/src/main/java/com/amity/app/
   VmActivity.java          VM screen: VNC display, top bar, extra keys, panels, reconnect
   LocalConn.java           Unix-socket connection to QEMU (adapted from Qemu_Android)
   core/                    AmityConfig, Downloader, TarExtractor, QemuCommand, ImageStore,
-                           EngineAssets, DeviceReport, Setup, Vm, VmSettings
+                           EngineAssets, DeviceReport, GateCheck, Setup, Vm, VmSettings
   ui/                      Ui helpers, VncView (framebuffer + touch/keyboard)
   vnc/                     RfbClient, Keysyms, Modifiers (adapted from Qemu_Android)
 app/src/test/java/         JVM unit tests (downloader, tar extractor, QEMU argv, RFB, modifiers)
