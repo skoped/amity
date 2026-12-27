@@ -9,6 +9,8 @@ what would be needed for the native route and keeps the project's claims honest.
 
 For the full investigation (Droidmony, iDroid's design, every route and a staged plan), see
 [docs/NATIVE-ROUTES.md](NATIVE-ROUTES.md).
+How iDroid's layers map onto OpenHarmony, and the first probe (`native/ohgate/`), are in
+[docs/NATIVE-RUNTIME.md](NATIVE-RUNTIME.md).
 
 ## What "native" would mean
 

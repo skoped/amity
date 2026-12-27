@@ -1,7 +1,8 @@
 # Native execution of OpenHarmony on Android: routes and research notes
 
 *Research notes, 27 December 2026. Status: investigation only — nothing in this document is
-implemented in Amity yet.*
+implemented in Amity yet. The follow-up design (iDroid's layers mapped onto OpenHarmony, and
+the first probe) is in [NATIVE-RUNTIME.md](NATIVE-RUNTIME.md).*
 
 ## Short answer
 
@@ -194,7 +195,8 @@ code runs on the phone's cores.
    it runs *retail HarmonyOS* images only or OpenHarmony too; exactly which "Harmony-specific
    parts and what Android blocks" its runtime implements; how it gets graphics and camera; which
    Android permissions/settings it needs; whether it is arm64-only.
-3. **Then — a native-runtime spike in Amity** (route C), in this order:
+3. **Then — a native-runtime spike in Amity** (route C; the design is in
+   [NATIVE-RUNTIME.md](NATIVE-RUNTIME.md), and the first probe is `native/ohgate/`), in this order:
    - Package a tiny loader in `lib/arm64-v8a/` that runs a handful of OpenHarmony 7.0 musl
      binaries with a `SECCOMP_RET_TRAP` gate and nothing else (pass-through syscalls only).
      Proves the sandbox permits the iDroid mechanism on real phones.

@@ -190,7 +190,8 @@ app/src/main/java/com/amity/app/
   vnc/                     RfbClient, Keysyms, Modifiers (adapted from Qemu_Android)
 app/src/test/java/         JVM unit tests (downloader, tar extractor, QEMU argv, RFB, modifiers)
 scripts/fetch-engine.sh    Pinned QEMU engine fetch/copy used by local builds and CI
-docs/                      ARCHITECTURE.md, FEASIBILITY.md, NATIVE-ROUTES.md
+docs/                      ARCHITECTURE.md, FEASIBILITY.md, NATIVE-ROUTES.md, NATIVE-RUNTIME.md
+native/                    ohgate.c: M0 probe for the syscall-shim route (static arm64, built with the NDK)
 ```
 
 ## Feedback

@@ -73,3 +73,40 @@ jobs:
             app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 14
+
+  probe:
+    name: Build ohgate probe (arm64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v5
+
+      - name: Locate or install an Android NDK
+        run: |
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ -z "${ANDROID_NDK_HOME:-}" ] || [ ! -d "${ANDROID_NDK_HOME:-}" ]; then
+            if [ -d "$SDK/ndk" ] && [ -n "$(ls -A "$SDK/ndk" 2>/dev/null)" ]; then
+              ANDROID_NDK_HOME="$SDK/ndk/$(ls "$SDK/ndk" | sort -V | tail -n 1)"
+            else
+              SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+              if [ ! -x "$SDKMANAGER" ]; then SDKMANAGER="$(command -v sdkmanager)"; fi
+              yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+              "$SDKMANAGER" --install "ndk;27.2.12479018"
+              ANDROID_NDK_HOME="$SDK/ndk/27.2.12479018"
+            fi
+          fi
+          echo "Using NDK at $ANDROID_NDK_HOME"
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME" >> "$GITHUB_ENV"
+
+      - name: Build probe (static arm64)
+        run: |
+          chmod +x native/build-ohgate.sh
+          native/build-ohgate.sh
+
+      - name: Upload probe
+        uses: actions/upload-artifact@v4
+        with:
+          name: ohgate-probe
+          path: native/ohgate/build/ohgate
+          retention-days: 14

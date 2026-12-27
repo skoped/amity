@@ -1,0 +1,241 @@
+# The iDroid playbook, applied to OpenHarmony
+
+*Design note, 28 December 2026. Companion to [NATIVE-ROUTES.md](NATIVE-ROUTES.md). Status: design +
+a first build-verified probe (`native/ohgate/`). No OpenHarmony userland has been run through the
+shim yet — none of this has touched a phone.*
+
+Two things people mean by "iDroid changed the kernel and translated Metal to Vulkan". Both
+are real, and neither is what a phone kernel does. This note pins down what iDroid actually
+does, layer by layer, and what the OpenHarmony equivalent would have to be.
+
+## 0. What iDroid really does
+
+- **"Changed the kernel"** — no. Android's kernel stays. iDroid starts `launchd`, the real
+  iOS PID 1, as an ordinary Linux process inside the app. Every `svc #0x80` that iOS code
+  executes is trapped by a `seccomp` filter and answered in user space by `ikernel`, a
+  static C++20 arm64 binary. `ikernel` is a user-space re-implementation of XNU's
+  *interface*: BSD system calls, Mach traps and IPC, kqueue, the pthread workqueue, IOKit.
+  Matching XNU's *behaviour* is the work; no CPU emulation is involved.
+- **"Translated Metal to Vulkan"** — yes, but not inside the guest. iOS's Metal driver is
+  replaced by `reims-graphics.bundle` (the guest side of reims-vgpu). Its calls are
+  forwarded by `ikernel` over a socket to a separate process, `gpu-host`, which runs
+  `metal2vulkan` to turn Metal commands into Vulkan on the phone's real GPU and presents
+  each frame straight into the app's layer as an `AHardwareBuffer`.
+
+So iDroid is a **layered system**: a Linux substrate (L0), an OS-personality core (L1), a
+device model (L2), host links (L3) and the Android app as the host backend (L4). The same
+layering is what this note proposes for OpenHarmony.
+
+## 1. iDroid's layers, as built
+
+From iDroid's `docs/layers.md`, `docs/contracts/substrate.md`, `docs/architecture.md` and
+`gpu/README.md` (all read from the [tiann/iDroid](https://github.com/tiann/iDroid) repository,
+GPL-3.0, at v0.12.0, 22 Dec 2026).
+
+| Layer | iDroid's implementation | Mechanism worth copying |
+| --- | --- | --- |
+| **L0 Substrate** | Android kernel, app process | `PR_SET_NO_NEW_PRIVS`; `seccomp` filter with `SECCOMP_RET_TRAP`, installed with `SECCOMP_FILTER_FLAG_TSYNC`, trapping **only** syscalls whose instruction pointer lies in the guest range (`seccomp_data.instruction_pointer`); other syscalls (the shim's own) pass through normally |
+| | | `SIGSYS` handler gets the full `ucontext` on the calling thread — general registers, `pc`, `sp`, FP/SIMD — reads the syscall and writes the result back by editing that context |
+| | | Guest mapped at fixed addresses (4 GiB–96 GiB; shared cache at `0x180000000`, commpages below `0x1000000000`); 16 KiB guest pages on a 4 KiB host; `MAP_FIXED`, `mremap`, `mprotect` all needed |
+| | | Each guest process is a real Linux `fork` child of the app; `vfork`-style (`CLONE_VM \| CLONE_VFORK`) for spawns |
+| | | Kernel state shared between guest processes (ports, messages, process table, surfaces) lives in one `memfd`-backed shared arena; futexes on shared mappings |
+| | | Unix sockets with `SCM_RIGHTS` and `SO_PEERCRED`; `pidfd_open`/`pidfd_getfd` where available (older kernels fall back to a Unix-socket relay) |
+| | | Constraints accepted: no root, no capabilities, no `ptrace` of other users, **no device nodes**; executables only from `lib/arm64/` (W^X); Android's app seccomp filter and SELinux still apply; the phantom-process-killer setting on Android 12+ |
+| **L1 ikernel core** | `kernel/` (~7.5 MB of C++, C++20) | Maps the firmware's dyld shared cache and target Mach-O, builds the initial stack, enters guest code; then answers everything XNU provides: BSD syscalls, `sysctl`, Mach traps, ports/rights/messages/MIG, `kqueue`/`kevent`, pthread workqueue, IOKit |
+| **L2 Device model** | `tools/fwprep` (Go) + registry in `kernel/iokit.cpp` | "Hardware is described, not emulated": the IOKit registry is compiled from the phone's own device tree into `registry.bin`; services for framebuffer, HID (touch, buttons, sensors), battery, audio |
+| **L3 Host links** | `kernel/hostlink.h` and friends | Versioned wire protocols over replaceable transports (Unix socket in the app dir, TCP loopback for dev, vsock in a VM). Panel link: frames out, touches in, `SO_PEERCRED` checked. Audio link: the guest's own audio driver writes PCM to a synthetic `/dev/idroid-audio` that `ikernel` streams to the socket |
+| **L4 Host backend** | `app/` (plain Java + JNI) | Holds the SurfaceView, plays `AudioTrack`, listens to Android sensors, starts `gpu-host`, and is "the phone" for the guest |
+| **GPU pipeline** | reims-vgpu + metal2vulkan + `gpu/host` | Guest Metal driver (`reims-graphics.bundle`) → IOKit calls carried by `ikernel` (`gpu.cpp`) → socket → `gpu-host` → Vulkan on the device's real driver → `AHardwareBuffer` presented to the app's layer with no copy |
+| **Firmware prep** | `tools/fwprep` | Single source of truth for everything done to the firmware before boot: download, AEA/APFS extraction, dyld-cache rebasing and ISA rewrites (`-ldar`, `-nopauth`, `-nolse2`), registry build, Data volume, launchd job registration |
+
+The size of the thing: iDroid's repository was created on 9 December 2026 and was at v0.12.0 on
+22 December, with roughly 22,000 stars and 2,500 forks by 27 December. It is a fast-moving,
+multi-contributor project, not a one-file shim.
+
+## 2. What OpenHarmony needs instead — the mapping
+
+The good news, repeated from [NATIVE-ROUTES.md](NATIVE-ROUTES.md): OpenHarmony's userland is
+musl-based and **already speaks Linux system calls**; the HongMeng microkernel keeps Linux ABI
+compatibility in the kernel on purpose. So the L1 "personality" is far smaller than XNU's — no
+Mach IPC, no kqueue, no IOKit equivalent to re-implement. What remains is the part Android's
+sandbox refuses and the part OpenHarmony's own kernel patches provide. Working name for
+Amity's shim: **`ohshim`**.
+
+| iDroid piece | OpenHarmony 7.0 equivalent | Size / risk |
+| --- | --- | --- |
+| `ikernel` loader: dyld cache + Mach-O | ELF loading is already the guest's own musl dynamic linker (`ld-musl-aarch64.so.1`); `ohshim` unpacks the image into app storage, sets up the virtual root and execs guest processes | Small |
+| seccomp `RET_TRAP` gate keyed on guest instruction pointer | **Identical mechanism.** Same `SECCOMP_RET_TRAP` + `SECCOMP_FILTER_FLAG_TSYNC`, same `SIGSYS`/`ucontext` handler, same pass-through rule: syscalls issued from the shim's own code (outside the guest range) fall through to the kernel | Small — this is the probe in `native/ohgate/` |
+| Guest processes = Linux `fork` children of the app | Same. Guest PID 1 could be OpenHarmony's real `init` (which also runs the service manager and the parameter service) or, for the first milestones, `ohshim` starting a handful of services directly in dependency order | Medium — decision needed (Section 4) |
+| Shared kernel-state arena (`memfd`) | Same: one `memfd` arena for the virtual process table, virtual files/devices, binder stand-ins if needed | Small–medium |
+| BSD syscalls, Mach traps, Mach IPC, kqueue, IOKit | **Nothing to re-implement**: the guest's Linux syscalls are the kernel's own, passed through. Only intercepted calls diverge (table below) | The saving grace vs iDroid |
+| IOKit registry from the device tree (L2) | HDF device description in the image (`/vendor/etc/hdfconfig`, init `.cfg` files) — `ohshim` presents Android-backed devices in their place. First step of any spike: **inventory** which HDF drivers and init services the pinned image actually starts | Unknown until inventoried |
+| Panel link (frames out, input in) | Display HDI's HWC/composer is replaced by a link that posts the composed buffer to the app's Surface; touch/keys come in from the app and are fed to the guest through a synthetic input device (an evdev-shaped socket or a `/dev/input/event*` stand-in) | Medium |
+| Audio link (guest audio driver → socket) | Replace the audio HDI adapter (`drivers/peripheral/audio` user-space HDI) with one that streams PCM over a link to an Android `AudioTrack`, iDroid-style | Medium |
+| GPU link (reims-vgpu → gpu-host) | See Section 3: **a Vulkan ICD for OpenHarmony's own loader that forwards to a bionic `vk-host` process** — no Metal-style API translation needed, because both sides speak Vulkan | Large, but smaller than iDroid's |
+| `fwprep` (download, extract, rebase, registry, data volume) | `ohprep`: the image is a plain `tar.gz`/ext4, so extraction is trivial; what is needed is manifest rewriting (ICD json, HDF config, init cfg), disabling services whose hardware does not exist, and creating a fresh `/data` | Small–medium |
+
+### 2.1 The intercepted system calls
+
+Everything here is a candidate for interception; the list is to be confirmed against the
+pinned image, not assumed.
+
+| Guest expects | Android app reality | `ohshim` approach |
+| --- | --- | --- |
+| `mount`, `umount2`, `pivot_root`, `chroot` (OpenHarmony `init` mounts `/proc`, `/sys`, `/dev`, `/vendor`, `/data`) | SELinux forbids for `untrusted_app` | Virtualise: path-rewrite the guest's absolute paths into `files/oh/root` and `files/oh/data`; report success to the guest |
+| `/dev/ashmem` (if the image's libc still opens it) | Recent Android kernels use `memfd` | Synthetic device implementing the ashmem ioctls over `memfd_create` + `mmap` |
+| `/dev/binder` (OpenHarmony's binder driver is a modified fork) | `/dev/binder` exists and an app may open it, but not necessarily with OpenHarmony's extra commands | **Open question.** First try Android's real binder driver; if the ioctls do not match, emulate the needed IPC in the shared arena (iDroid-style Mach IPC in user space) |
+| `/dev/access_token_id` (access-token IDs), RTG scheduling (`sched_setattr` with `SCHED_RTG`) | Not present / not privileged | Return a fixed synthetic token ID per guest process; RTG becomes `SCHED_OTHER` (a performance feature; harmless to drop) |
+| `/dev/hilog` (logging) | No such node | Synthetic device: lines go to the app's log / a guest log file |
+| `/dev/hdf*`, HDF device-manager | No HDF kernel drivers on Android | Synthetic devices backed by the Android-side bridges (Section 2.2) |
+| `/dev/input/*` (multimodal input reads evdev) | App gets `MotionEvent`/`KeyEvent` from its own window | Synthetic evdev device fed from the app's events |
+| `/dev/dri/*`, `/dev/fb*`, `/dev/video*`, `/dev/snd/*` | Not accessible | Synthetic devices backed by links (display, camera, audio) |
+| `setuid`/`setgid`/`setresuid`, `capset` (init drops privileges for services) | An app cannot change UID | Virtualise: guest UID table in the shim; real Linux UID stays the app's |
+| `mknod`, `mknodat` | Forbidden | Virtualise; `/dev` is a shim-populated directory |
+| `reboot` | Forbidden | Turn into "guest asked to power off/restart" to the app |
+| `uname` | Fine | Pass through (the guest is on a Linux kernel either way) |
+| `ptrace`, `process_vm_readv` between guest processes | Allowed between same-UID processes | Pass through |
+| `memfd_create`, `futex`, `epoll`, `eventfd`, SCM_RIGHTS Unix sockets | Present on Android 9+ kernels | Pass through |
+
+### 2.2 Devices: HDF/HDI → Android APIs
+
+OpenHarmony's standard system is built around HDF and the HDI interfaces on top of it.
+The devices `ohshim` has to provide, in increasing order of difficulty:
+
+1. **Display** — a display HDI (display device + gralloc equivalent) whose frames are
+   composed by `render_service` and presented to the app's Surface; first a software copy,
+   then the GPU path of Section 3.
+2. **Input** — synthetic evdev fed by Android touch/key events.
+3. **Audio** — audio HDI adapter streaming PCM over a link to `AudioTrack`.
+4. **Sensors, battery, location** — small synthetic devices (accelerometer/gyro via Android's
+   `SensorManager`, battery via `BatteryManager`), following iDroid's HID-services pattern.
+5. **Camera** — the hardest, as in iDroid: needs a camera HDI provider translating to
+   `Camera2`/`CameraX`; likely the last bridge.
+
+A detail worth flagging: OpenHarmony's user-space HDF drivers are ordinary shared libraries that
+`hdf_devhost` loads. Replacing an HDI implementation is therefore a matter of providing a
+replacement library and pointing the device config at it — the same shape as iDroid's
+"described, not emulated", but with shared libraries instead of an IOKit registry. Whether the
+pinned QEMU image uses user-space HDF drivers for its `virt` devices or plain Linux drivers
+plus OH services is exactly what the inventory in Section 4 has to answer.
+
+## 3. The GPU: why OpenHarmony is easier than iOS here
+
+iDroid needs `metal2vulkan` because iOS speaks Metal and Android does not. OpenHarmony
+speaks **Vulkan already**:
+
+- `render_service` (Rosen) composes the screen with Skia, which has OpenGL ES, **Vulkan**
+  and Raster backends (`RS_ENABLE_VK`, Skia's Vulkan backend).
+- OpenHarmony ships its own **Vulkan loader** in `/system/lib[64]/libvulkan.so`
+  (`third_party/vulkan-loader`). It loads GPU drivers from json manifests scanning
+  `/vendor/etc/vulkan/icd.d/`, `/system/etc/vulkan/icd.d/` and `/data/vulkan/icd.d/`,
+  and has its own driver contract: the standard Khronos loader interface plus the
+  `VK_OHOS_native_buffer` and `VK_OHOS_external_memory` extensions.
+- Window-system integration is an implicit Vulkan layer, `libvulkan_swapchain.so`
+  (`VK_OHOS_surface` over `OHNativeWindow`), and buffer allocation goes through the
+  display HDI's gralloc (`drivers/peripheral/display`, DRM/GBM-based in the reference
+  implementation).
+
+So there is **no Metal-to-Vulkan-style API translation to write**. The translation boundary
+is one level lower: OpenHarmony libraries are built against musl, Android's GPU driver and
+`libvulkan.so` are built against bionic, and the app's Surface belongs to the Android app.
+The iDroid-shaped answer is to reuse its proven pattern — a **separate bionic process owns
+the GPU**:
+
+```
+OpenHarmony guest (musl)                 ohshim                  vk-host (bionic, Android process)
+  render_service -> Skia -> Vulkan       seccomp gate            the real Android Vulkan driver
+  libvulkan.so (OH loader)  --ICD-->  libvk_amity.so  --sock-->  VkDevice/VkQueue on the phone's GPU
+  (ICD manifest -> libvk_amity.so)      forwards calls          renders into AHardwareBuffer,
+                                                                  presented to the app's Surface
+```
+
+- **`libvk_amity.so`** (musl, executable code only, no Android APIs) is a Vulkan ICD that
+  implements the OpenHarmony driver contract. Instead of driving hardware it serialises
+  commands and shared memory handles over a Unix socket.
+- **`vk-host`** (bionic, packaged as a native library) does what iDroid's `gpu-host` does:
+  loads Android's own Vulkan driver (or a bundled Mesa Turnip / PanVK through libadrenotools,
+  as iDroid does for Adreno 6xx/7xx and Mali), creates the device, executes the work, and
+  hands frames to the app.
+- **Shaders are already SPIR-V** — nothing to translate, only to validate against the
+  driver's capabilities. If a device's driver is below what OpenHarmony's Skia emits, the
+  same "adapter" idea as iDroid's Vulkan 1.1/1.2 adapter applies: implement the newer
+  operations with older ones, or bundle a driver.
+- **Buffers**: the gralloc HDI is replaced by one that allocates `AHardwareBuffer` (or
+  dma-buf heaps) that both the guest and `vk-host` can import via `VK_OHOS_native_buffer` on
+  the guest side and `AHardwareBuffer` on the Android side. The composed frame goes to the
+  Surface with no copy, as iDroid's display link does with `AHardwareBuffer`.
+- **CPU-only fallback first**: Skia's Raster backend composing into a gralloc buffer that the
+  display HDI shim copies to the Surface. That is the "first frame on Surface" milestone and
+  serves every phone, GPU-supported or not — exactly how iDroid's CPU rendering came first.
+
+What still has to be true for the GPU bridge to work: the guest's musl `libvulkan.so` and
+`render_service` must load and run under `ohshim` at all (M0–M3 below), and the phone's
+Vulkan driver must accept the SPIR-V Skia emits. Neither can be tested in this workspace.
+
+## 4. Design decisions the prototype has to settle
+
+1. **Guest PID 1: real OpenHarmony `init`, or `ohshim` as supervisor?** `init` is the
+   service manager and parameter service, so the long-term answer is to run the real one and
+   virtualise the privileged calls it makes (`mount`, `setuid`, `mknod`). For the first
+   milestones it is simpler to start `samgr` → `foundation` → `render_service` directly
+   and add `init` once something draws.
+2. **Binder: Android's driver or user-space emulation?** Cheapest first test: let the guest
+   open Android's `/dev/binder` and see whether OpenHarmony's `libipc` ioctls are accepted.
+   If not, the shim's shared arena grows a binder implementation — a big addition, and the
+   main reason the effort estimate is "iDroid-class".
+3. **One shim for all guest processes, or a supervisor per process?** iDroid puts the trap
+   handler in each guest process (the `seccomp` filter is installed on the process that runs
+   guest code, `TSYNC` across its threads; `fork` inherits it). The same applies here: the
+   filter is inherited by guest children, and each process' `SIGSYS` handler runs in-process
+   with shared state in the arena.
+4. **HDF in the image**: user-space drivers or kernel drivers for the `virt` board — the
+   inventory step decides how much of the device model is "replace a library" and how much is
+   "re-invent a kernel driver".
+
+## 5. Milestones
+
+Each milestone is useful without the next, and each is testable on a phone.
+
+| # | Milestone | What it proves |
+| --- | --- | --- |
+| **M0** | `ohgate` probe: guest code executes `svc` from its own range, the seccomp filter traps it, the `SIGSYS` handler re-issues the call outside the filter and returns the result; a non-trapped syscall still passes straight through | Android's sandbox permits the iDroid mechanism on the phone (it is iDroid's `spikes/p0probe.c` step) — **probe written and cross-compiled in this change; not yet run on a phone** |
+| **M1** | Guest root materialised in app storage; one unmodified musl binary from the image runs ("hello, musl binary") | The ELF loader, path rewrite and `fork`/`exec` model work |
+| **M2** | `init` runs far enough to log; parameter service answers | The virtualisation of `mount`/`mknod`/`setuid` is good enough for the real PID 1 |
+| **M3** | `samgr`, `foundation`, `render_service` start; the first frame reaches the app's Surface (CPU copy); touch arrives through the synthetic input device | The OH system services tolerate the shim; display and input links exist |
+| **M4** | Launcher visible, touch works, an ArkUI app starts through `appspawn` | The system is usable at software-rendering speed |
+| **M5** | `libvk_amity.so` ICD + `vk-host`: `render_service` composes on the phone's GPU | The "Metal → Vulkan" equivalent is done, with Vulkan on both sides |
+| **M6** | Audio, sensors, battery, camera | Device bridges done |
+
+## 6. What is in this change
+
+- `docs/NATIVE-RUNTIME.md` — this document.
+- `native/ohgate/ohgate.c` — the M0 probe: a small static arm64 program that installs a
+  `SECCOMP_RET_TRAP` filter over a dedicated guest code section, answers `SIGSYS` by
+  re-issuing the system call from the shim's own (untrapped) code and writing the result back
+  through `ucontext`, and checks that a guest `getpid` equals the host `getpid` while a
+  non-guest syscall is not trapped.
+- `native/build-ohgate.sh` — builds it with the NDK (`aarch64-linux-android`, static).
+  CI compiles it on every push; the probe is intentionally **not** shipped in the APK until
+  it has been run on a phone.
+
+What is **not** verified here: the probe has been compiled but never executed (this
+workspace has no arm64 Android device or runtime). Its "ALL OK" line is the first thing to
+look for in `adb logcat` when someone runs it on a phone; see the script's usage text.
+
+## 7. Sources
+
+- iDroid: [tiann/iDroid](https://github.com/tiann/iDroid) — `docs/architecture.md`,
+  `docs/layers.md`, `docs/contracts/substrate.md`, `gpu/README.md` (read 27–28 Dec 2026).
+- reims-vgpu: <https://github.com/steelbrain/reims-vgpu> · metal2vulkan:
+  <https://github.com/steelbrain/metal2vulkan> (both GPL-2.0-or-later / LGPL-3.0-or-later at
+  the user's choice, per iDroid's `gpu/README.md`).
+- OpenHarmony Vulkan loader: <https://gitee.com/openharmony/third_party_vulkan-loader>
+  (`README_OpenHarmony.md`: `libvulkan.so`, ICD manifest scan paths, `VK_OHOS_native_buffer`,
+  `VK_OHOS_external_memory`, `libvulkan_swapchain.so`, `VK_OHOS_surface`).
+- OpenHarmony graphics: <https://github.com/openharmony/graphic_graphic_2d> (Rosen client /
+  base / server layers, Skia with OpenGL/Vulkan/Raster backends, HDI display/gralloc).
+- OpenHarmony display HDI: <https://gitee.com/openharmony/drivers_peripheral> (`display`).
+- HongMeng kernel Linux-ABI shim: Chen et al., OSDI 2024
+  <https://www.usenix.org/conference/osdi24/presentation/chen-haibo>.
+- Oniro's OpenHarmony port (HDI/HAL adaptation for phones):
+  <https://github.com/eclipse-oniro4openharmony/device_board_oniro>.
