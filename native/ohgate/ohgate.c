@@ -12,7 +12,9 @@
  * Output: lines prefixed "ohgate:" on stdout. Exit status 0 and a final "ohgate: ALL OK"
  * when every check passed.
  *
- * Built by native/build-ohgate.sh (static, aarch64-linux-android). Not shipped in the APK.
+ * Built by native/build-ohgate.sh (static, aarch64-linux-android). Since Amity 0.2.0-alpha.1 it
+ * is packaged in the APK as lib/arm64-v8a/libohgate.so and run by the home screen's gate check
+ * (GateCheck.java); the APK is produced by build time, the binary is not stored in git.
  */
 #define _GNU_SOURCE
 #include <errno.h>
