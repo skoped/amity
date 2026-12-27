@@ -150,13 +150,15 @@ More detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ### Why not native?
 
-True iDroid-style native execution — OpenHarmony using your phone's actual kernel and hardware
-from inside an APK — is not possible from a normal Android app: drivers and device trees are
-board-specific, and the app sandbox has no access to raw hardware, kernel modules or block
-devices. Also, iDroid is not a Linux launcher; it implements Apple's XNU syscall layer, whereas
-OpenHarmony already speaks Linux syscalls — its hard part is the device port, not the syscall
-layer. The QEMU VM is the honest, working-today step in that direction. The full reasoning and
-what a native port would actually require are in [docs/FEASIBILITY.md](docs/FEASIBILITY.md).
+Not because it is impossible. In December 2026 a developer demonstrated **Droidmony**, an
+Android app that runs HarmonyOS 7.0 as an ordinary app directly on the phone's Linux kernel —
+no VM, no root — using the same idea as the 2026 [iDroid](https://github.com/tiann/iDroid): a
+user-space *syscall shim* that stands in for the parts of the guest kernel Android does not
+provide. That is a large runtime project in its own right (Droidmony's source was not public
+when this alpha shipped), and Amity has not built it. The QEMU VM is the working-today engine;
+the research, the routes (syscall-shim runtime, hardware-virtualized AVF VMs, flashed device
+ports) and a staged plan are in [docs/NATIVE-ROUTES.md](docs/NATIVE-ROUTES.md) and
+[docs/FEASIBILITY.md](docs/FEASIBILITY.md).
 
 ## Known limitations (alpha)
 
@@ -188,7 +190,7 @@ app/src/main/java/com/amity/app/
   vnc/                     RfbClient, Keysyms, Modifiers (adapted from Qemu_Android)
 app/src/test/java/         JVM unit tests (downloader, tar extractor, QEMU argv, RFB, modifiers)
 scripts/fetch-engine.sh    Pinned QEMU engine fetch/copy used by local builds and CI
-docs/                      ARCHITECTURE.md, FEASIBILITY.md
+docs/                      ARCHITECTURE.md, FEASIBILITY.md, NATIVE-ROUTES.md
 ```
 
 ## Feedback

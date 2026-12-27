@@ -1,110 +1,126 @@
 # Can OpenHarmony run natively on Android? Feasibility notes
 
-Short answer: **not from an ordinary Android app.** Amity's working deliverable is a QEMU virtual
-machine (TCG software emulation). This document records why, so the project's claims stay honest
-and so anyone who wants to push toward native execution knows where the real work is.
+*Last updated 27 December 2026, after the Droidmony demonstration.*
+
+Short answer: **native execution from an ordinary Android app is not ruled out, but it is a
+syscall-shim runtime project of the same class as iDroid — not a toggle.** Amity's working
+deliverable today is a QEMU virtual machine with TCG software emulation. This document explains
+what would be needed for the native route and keeps the project's claims honest.
+
+For the full investigation (Droidmony, iDroid's design, every route and a staged plan), see
+[docs/NATIVE-ROUTES.md](NATIVE-ROUTES.md).
 
 ## What "native" would mean
 
-The original idea was iDroid-style: an installable app that boots OpenHarmony directly on the
-phone's own processor and hardware, at full speed, alongside or instead of Android — no
-emulation layer.
+An installable app that runs OpenHarmony's own AArch64 binaries directly on the phone's CPU,
+on top of Android's Linux kernel, without a virtual machine or CPU emulation — no root, no
+flashing, no changes to Android. QEMU/TCG is emulation; this would not be.
 
-## What iDroid actually was
+## Two different projects called iDroid
 
-iDroid (2012–2013) booted Apple's XNU-based iOS on a few specific Android phones. It was not a
-plain app that "ran another OS" from the sandbox. In short, it combined:
+Both come up whenever this question is asked, and they are not the same thing:
 
-- a **custom Android kernel and ramdisk** for those exact devices,
-- a **boot shim** that could hand the hardware over to a second kernel at runtime, and
-- a **compatibility layer implementing the XNU syscall surface** that iOS expected, plus
-  device-specific drivers, on top of hardware that had been reverse-engineered one device at a
-  time (bootloader, power management, display, storage).
+- **iDroid (2010–2012)** booted Android on early iPhones using a bootloader exploit and a
+  ported Linux kernel. A per-device kernel and bootloader project; irrelevant here.
+- **iDroid (2026)**, [tiann/iDroid](https://github.com/tiann/iDroid), runs unmodified iOS
+  firmware userland **inside an ordinary Android app**, natively, with no root. Its shim,
+  `ikernel`, traps every guest system call with a `seccomp` filter, answers the ones Linux
+  does not provide (BSD syscalls, Mach IPC, IOKit, …), and lets the rest fall through to
+  Android's kernel.
 
-So iDroid is not a template for "launching Linux from an APK": it was a per-device kernel and
-bootloader research project. And its hardest part — the syscall translation layer — does not
-even apply to OpenHarmony.
+The 2026 iDroid is the relevant blueprint: it is the same idea the [Droidmony](#what-changed-in-december-2026)
+author described as "the HarmonyOS version of iDroid".
 
-## Why OpenHarmony makes the problem different
+## Why HarmonyOS / OpenHarmony can be approached this way
 
-OpenHarmony already runs on a Linux kernel, so it does not need XNU syscalls translated. What it
-does need is a **device port**:
+- HarmonyOS NEXT userland is musl-based and issues **Linux syscalls**; its libc is a musl fork.
+- The HongMeng microkernel keeps **Linux ABI compatibility** through an ABI shim in the kernel
+  (Chen et al., OSDI 2024), which is why, as the Droidmony author put it, "the same retail
+  userland runs on Android's Linux kernel".
+- For ordinary apps, HarmonyOS and same-generation OpenHarmony are ABI-compatible; HongMeng's
+  native (non-Linux) syscalls are undocumented and reserved for system components.
 
-- a Linux kernel built for the exact SoC with OpenHarmony's kernel patches and the board's
-  device tree;
-- **HDF drivers** (OpenHarmony's driver framework) and HALs for display/GPU, touch, storage,
-  power, audio, modem, sensors, Wi-Fi/Bluetooth, camera;
-- vendor firmware and proprietary blobs for that SoC, and integration with OpenHarmony's init,
-  system services and ArkUI stack.
+So the guest's code is AArch64 machine code making Linux system calls, and the phone's kernel
+is already Linux. **The shim only has to supply the difference.** That difference is not small:
 
-None of that exists in a generic form that an app could supply at runtime.
-
-## Why an Android APK cannot do it
-
-An ordinary third-party app runs inside Android's application sandbox:
-
-| Restriction | Consequence |
+| Guest expects | Android app reality |
 | --- | --- |
-| Unique unprivileged UID, SELinux domain `untrusted_app`, seccomp | No access to block devices, memory, I²C/SPI, GPIO, the GPU kernel driver, modem or other raw hardware |
-| No kernel module loading, no mounting, no `kexec`, no `/dev/kvm` | The app cannot boot another kernel, install drivers, or obtain hardware virtualization |
-| Hardware is reachable only through Android framework services and HALs | An app can use the camera or display as Android exposes them — not as a second OS's drivers require |
-| Verified boot, dm-verity, system-as-root | System partitions and boot images cannot be replaced by an app |
-| Android's own kernel ≠ OpenHarmony's kernel | Even with hardware access, OpenHarmony expects its own kernel/HDF/HAL stack, not Android's vendor stack |
+| HDF (OpenHarmony's driver framework) kernel devices | No HDF on Android — HDI layers must be re-implemented over Android APIs |
+| ashmem, OpenHarmony's flavour of binder | Android dropped ashmem for memfd; binder exists but OH's driver is modified |
+| access-token IDs, RTG scheduling, hilog devices | Not present; must be emulated or ignored in user space |
+| `/dev/*` nodes, `/proc`, `/sys` entries it creates | An app cannot write to `/`; paths must be rewritten into app storage |
+| `mount`, `chroot`, namespaces, setuid | SELinux forbids these for `untrusted_app` |
+| evdev input, DRM/GPU devices, ALSA | Hardware only through Android framework APIs or NDK |
+| RenderService on Vulkan/GLES (musl-linked) | `Surface` + bionic-linked `libEGL`/`libGLESv2`/`libvulkan.so`; needs a libhybris-style bridge for GPU |
 
-Root, Magisk modules or a custom ROM can work around parts of this, but then the result is no
-longer "an app that runs OpenHarmony"; it is a modified device image.
+None of that requires root — iDroid shows the sandbox tolerates the `seccomp`-trap mechanism
+and runs every guest process as a child of the app. But it does require a large pile of
+emulation code, binaries shipped in `lib/arm64/` (Android's W^X only allows execution from
+there), and the "stop restricting child processes" setting on Android 12+ for the guest's many
+processes.
+
+## What changed in December 2026
+
+- **9 Dec 2026:** tiann/iDroid (GPL-3.0) appears; iOS boots to its Home Screen in an Android
+  app. By 27 Dec it has ~22,000 stars and is at v0.12.0.
+- **26 Dec 2026:** NarYuki publishes `harmonyos-dumo`, a catalogue of retail HarmonyOS
+  5/6/7 firmware images and unpack tools.
+- **27 Dec 2026:** NarYuki demonstrates **Droidmony** — "HarmonyOS 7.0 on Android as an ordinary
+  app, no VM, no root… apart from a few system calls completely native… conceptually the
+  HarmonyOS version of iDroid" — and says open source is "probably tomorrow" (28 Dec). It uses
+  *retail HarmonyOS* userland, not OpenHarmony's open image, and its source was not public when
+  this was written.
+
+Amity has **not** implemented any of this. The research and a staged plan are in
+[docs/NATIVE-ROUTES.md](NATIVE-ROUTES.md).
 
 ## What about hardware virtualization on newer phones?
 
-Recent Arm phones ship with protected KVM (pKVM) and Android exposes a virtualization framework
-(AVF) on some models. That is genuinely interesting: a guest OS can in principle run with hardware
-virtualization rather than TCG. But for this project it is a research avenue, not a drop-in path:
+Android's Virtualization Framework (AVF) exposes `android.system.virtualmachine` (API 34+,
+`@SystemApi`) on devices with pKVM, Gunyah or GenieZone. A custom VM can run a guest OS with
+hardware-virtualized CPUs — no TCG slowdown. Limits for Amity:
 
-- it is available only on supported devices/ROMs, not as a general Android capability;
-- guests get a constrained virtual machine (a fixed set of virtual devices), not the phone's own
-  GPU, modem, camera or audio hardware, and protected VMs are built for isolated workloads rather
-  than a phone user interface;
-- building the guest kernel/device configuration and a VMM integration for OpenHarmony would be a
-  substantial project of its own.
+- the API is a system API; third-party apps need `MANAGE_VIRTUAL_MACHINE` and
+  `USE_CUSTOM_VIRTUAL_MACHINE`, which can be granted for development with `adb shell pm grant`;
+- it exists only on AVF-capable devices (mandatory for phones launching with Android 15+), and
+  backends differ by SoC;
+- it is still a virtual machine with a fixed virtual device set — not the phone's own GPU,
+  modem or camera, and not "native".
+
+It is a worthwhile **faster-VM** route (route B in NATIVE-ROUTES.md), not a native one.
 
 ## What a real native path would require
 
-1. **Full device port** — port OpenHarmony (kernel, HDF drivers, HALs) to one specific phone and
-   replace Android on it (bootloader unlock + flashing). This is the standard way OpenHarmony
-   reaches new hardware. It is not an app and does not coexist with Android on locked phones.
-2. **iDroid-style dual boot** — a custom Android kernel/ramdisk with a boot shim (e.g. kexec)
-   plus the full OpenHarmony device port for the same SoC. Multi-person kernel work, one device
-   at a time, high brick risk, and every OS update breaks it. Not deliverable as an APK.
-3. **OEM / hypervisor integration** — a phone vendor integrating OpenHarmony as a virtual machine
-   or secondary OS with display, input and audio passthrough. Requires vendor cooperation and
-   system-level privileges an app cannot obtain.
-
-None of these is something this repository can honestly ship today.
+1. **Syscall-shim runtime in the app** (Droidmony/iDroid-style, route C) — the subject of
+   NATIVE-ROUTES.md. Large, iDroid-class effort; needs a physical arm64 phone to develop and
+   test; depends on bridging HDF/HDI hardware to Android APIs and on GPU bridging.
+2. **Full device port flashed to the phone** (route D) — OpenHarmony kernel + HDF drivers + HALs
+   for one specific phone, replacing Android. This is how OpenHarmony reaches new hardware
+   (e.g. Oniro on Volla X23/Plinius via Halium + libhybris). Not an app; needs an unlocked
+   bootloader; one device at a time.
+3. **OEM / hypervisor integration** — a vendor shipping OpenHarmony as a guest with display,
+   input and audio passthrough. Requires vendor cooperation.
 
 ## What Amity does instead
 
-- **Today (this repository):** a QEMU VM using TCG. The app downloads the real, pinned
-  OpenHarmony image from GitHub, verifies it on the device, and boots it with a bundled
-  QEMU 11.1.3 arm64 engine. It is installable, requires no root or flashing, and is honest about
-  being emulation.
-- **Performance reality:** TCG is slow. Upstream's own ohos-qemu README asks for KVM on x86_64
-  Linux and says TCG is too slow for a reliable standard-system boot. Android apps cannot use
-  KVM, so Amity is TCG-only on every device. Expect long boots, a laggy desktop, and real
-  limits imposed by phone RAM and Android's background-process management.
-- **Near-term work:** real-device verification, better diagnostics and logs, tuning VM memory and
-  resolution for phones, smaller or lighter OpenHarmony targets if upstream publishes them, and
-  tracking upstream image releases.
-- **Longer-term research:** whether AVF/pKVM on supported phones can host an OpenHarmony guest
-  with hardware virtualization and a usable display/input path; whether an OpenHarmony device
-  port plus dual-boot shim is feasible on one specific, well-supported phone outside this app.
+- **Today:** a QEMU VM using TCG. The app downloads the real, pinned OpenHarmony image from
+  GitHub, verifies it on the device, and boots it with a bundled QEMU 11.1.3 arm64 engine.
+  Installable, no root or flashing, and honest about being emulation.
+- **Performance reality:** TCG is slow. Upstream's own ohos-qemu README asks for KVM and says
+  TCG is too slow for a reliable standard-system boot. Android apps cannot use KVM, so Amity is
+  TCG-only on every device today.
+- **Next:** real-device verification of the alpha; then watch for Droidmony's source and audit
+  it; then a native-runtime spike (loader + seccomp gate on a real phone) as described in
+  NATIVE-ROUTES.md; AVF as a faster-VM experiment in parallel.
 
 ## Bottom line
 
 | Approach | Native speed | Works from an APK today | Status |
 | --- | --- | --- | --- |
-| QEMU + TCG in-app (Amity) | No (emulated) | **Yes** | Implemented, developer preview, not yet device-verified |
-| Hardware-virtualized VM (AVF/pKVM) | Close to native for CPU | Only via system/AVF support on some devices, constrained devices | Research |
-| Full OpenHarmony device port | Yes | No — replaces Android | Out of scope for an app |
-| iDroid-style dual boot | Yes | No — custom kernel/ramdisk per device | Out of scope for an app |
+| QEMU + TCG in-app (Amity) | No (emulated) | **Yes**, any arm64 Android 9+ | Implemented, developer preview, not yet device-verified |
+| Hardware-virtualized VM (AVF) | Virtualized CPU — no TCG | Only with an adb-granted permission on AVF-capable devices | Research |
+| Syscall-shim runtime (Droidmony / iDroid-style) | **Yes** | Demonstrated for retail HarmonyOS 7.0; source not yet public | Research; Amity has not built it |
+| Full OpenHarmony device port (flashed) | Yes | No — replaces Android, per-device | Out of scope for an app |
+| HAP app runtime (HOA-style) | Yes, HAP apps only | Yes | Not the OpenHarmony system |
 
-Amity chooses the honest row of that table and labels it clearly: **QEMU VM / TCG · NOT NATIVE**.
+Amity labels what it ships accurately: **QEMU VM / TCG · NOT NATIVE**.
