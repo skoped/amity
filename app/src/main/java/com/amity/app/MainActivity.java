@@ -84,12 +84,6 @@ public class MainActivity extends Activity {
 
         if (Build.VERSION.SDK_INT >= 30) {
             getWindow().setDecorFitsSystemWindows(false);
-            WindowInsetsController ctl = getWindow().getInsetsController();
-            if (ctl != null) {
-                ctl.setSystemBarsAppearance(0,
-                        WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
-            }
             root.setOnApplyWindowInsetsListener((v, insets) -> {
                 Insets bars = insets.getInsets(WindowInsets.Type.systemBars()
                         | WindowInsets.Type.displayCutout());
@@ -131,6 +125,18 @@ public class MainActivity extends Activity {
         content.addView(footer, Ui.lpMatch());
 
         setContentView(root);
+        if (Build.VERSION.SDK_INT >= 30) {
+            // Must come after setContentView(): the controller belongs to the window's decor
+            // view, which does not exist before the content is set. Calling it earlier threw
+            // a NullPointerException in PhoneWindow.getInsetsController() and killed the app
+            // on launch (API 30+), which is why 0.1.0-alpha.1 and 0.2.0-alpha.1 never opened.
+            WindowInsetsController ctl = getWindow().getInsetsController();
+            if (ctl != null) {
+                ctl.setSystemBarsAppearance(0,
+                        WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+            }
+        }
         refreshDevice();
         refreshUi();
     }

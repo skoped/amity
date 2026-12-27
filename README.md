@@ -10,12 +10,16 @@ QEMU engine.
 > generic `virt` ARM64 machine and OpenHarmony boots inside it. No root, no flashing, no
 > changes to Android.
 
-**Status:** `0.2.0-alpha.1` — early developer preview. New in this alpha: a **syscall gate check**
+**Status:** `0.2.0-alpha.2` — early developer preview. New in this alpha: a **syscall gate check**
 on the home screen, which runs a small research probe inside Amity's own app sandbox to test
 whether Android permits the syscall-shim mechanism behind the native-execution research (see
-[docs/NATIVE-RUNTIME.md](docs/NATIVE-RUNTIME.md)). The APK builds and its unit tests pass, but
-neither the VM nor the probe has been **run on a physical arm64 phone** by the maintainers. The
-upstream image does not claim to be boot-tested either (details below).
+[docs/NATIVE-RUNTIME.md](docs/NATIVE-RUNTIME.md)). `0.2.0-alpha.2` also fixes a startup crash
+that stopped `0.1.0-alpha.1` and `0.2.0-alpha.1` from opening at all: `getWindow().getInsetsController()`
+was called in `onCreate` before `setContentView()`, so the window's decor view did not exist yet
+(`NullPointerException` on Android 11+). The APK builds, its unit tests pass, and the app now
+launches and renders its home screen on an Android 15 emulator; it has not been **run on a
+physical arm64 phone** by the maintainers, and neither has the VM. The upstream image does not
+claim to be boot-tested either (details below).
 
 ---
 
@@ -55,7 +59,8 @@ QEMU is a real, executed Linux binary; the guest CPU is emulated by QEMU's TCG i
 | JVM unit tests (`./gradlew testDebugUnitTest`) | **35 / 35 pass** — downloader resume, retry, HTTP 416 recovery, checksum parsing; tar extraction safety (traversal, escaping symlinks, long names, hard links); QEMU argv, drive order, kernel cmdline; RFB 3.3/3.8 client sessions; modifier-key state; gate-check verdicts (ALL OK line, refused, killed by SIGSYS, missing probe, output cap) |
 | Debug and release APK build | **Pass**; release APK is signed with the Android debug key (see below) |
 | APK content | Verified: probe (`lib/arm64-v8a/libohgate.so`) and engine binary present, 34 keymaps, `extractNativeLibs=true`, arm64-v8a only, expected permissions and foreground-service types |
-| Gate check on a phone | **Not verified** — the probe has been compiled, inspected and unit-tested through its Java wrapper, but never executed (no arm64 device was available). The expected result is *Gate works inside Amity's sandbox* |
+| App launch and home screen | **Pass on an Android 15 (API 35) x86_64 emulator** with ARM translation: the fixed build launches, renders the home screen and stays running. That emulator run is how the startup crash in `0.1.0-alpha.1` / `0.2.0-alpha.1` was found and confirmed fixed. **Not yet seen on a physical phone** |
+| Gate check result | **Not verified on arm64 hardware.** On the x86_64 emulator the card runs and reports correctly, but the arm64 probe is executed through ARM translation and dies inside the translator (exit 139, no output), which says nothing about a real phone. On a phone the expected result is *Gate works inside Amity's sandbox* |
 | Running on a physical arm64 phone | **Not verified** — no arm64 device was available in the environment where this alpha was built |
 | OpenHarmony reaching the desktop / touch / keyboard input in the guest | **Not verified** |
 | Upstream image "boot tested" | **No.** The image's own manifest sets `new_package_boot_tested`, `runtime_behavior_tested` and `first_artifact_behavior_gate_passed` to `false`, and the ohos-qemu README says runtime validation for the migrated source graph is deferred |
@@ -74,7 +79,7 @@ screen) is the most useful contribution right now. See [Feedback](#feedback).
 
 ## Install and first run
 
-1. Download `amity-0.2.0-alpha.1.apk` from the [Releases](../../releases) page and install it
+1. Download `amity-0.2.0-alpha.2.apk` from the [Releases](../../releases) page and install it
    (you will need to allow installing unknown apps for your browser/file manager).
 2. Open Amity. The home screen shows what your device can do and any warnings. Optional: tap
    **Run gate check** in the *Syscall gate check* card. It takes a moment and reports either
