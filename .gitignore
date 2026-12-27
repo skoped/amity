@@ -1,0 +1,20 @@
+# Build output
+.gradle/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+.kotlin/
+
+# Fetched third-party QEMU engine (see scripts/fetch-engine.sh)
+app/src/main/jniLibs/
+app/src/main/assets/qemu/
+*.apk
+*.aab
+*.tar.gz
+*.part
+
+# OS files
+.DS_Store
+Thumbs.db

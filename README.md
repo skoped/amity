@@ -1,0 +1,205 @@
+# Amity
+
+**OpenHarmony on Android — inside a QEMU virtual machine.** A developer preview that pulls a
+pinned OpenHarmony release from GitHub, verifies it on the device, and boots it with a bundled
+QEMU engine.
+
+> [!IMPORTANT]
+> **This is a QEMU VM running with TCG software emulation. It is NOT native execution.**
+> OpenHarmony does not run on your phone's kernel or hardware directly — QEMU emulates a
+> generic `virt` ARM64 machine and OpenHarmony boots inside it. No root, no flashing, no
+> changes to Android.
+
+**Status:** `0.1.0-alpha.1` — early developer preview. The APK builds and its unit tests pass,
+but it has **not yet been booted on a physical arm64 phone** by the maintainers. The upstream
+image does not claim to be boot-tested either (details below).
+
+---
+
+## What it is
+
+- A small, dependency-light Android app (plain Java, minSdk 28, arm64-v8a only) with no AndroidX.
+- **Fetches from GitHub:** at runtime it checks the release's `SHA256SUMS`, downloads the
+  pinned OpenHarmony image (about 1.06 GB) with resume support, verifies its SHA-256 on the
+  device, and unpacks it safely (about 4.84 GB, 2,398 files).
+- **Runs it:** a foreground service starts a bundled QEMU 11.1.3 (`qemu-system-aarch64`,
+  arm64-v8a) with the same machine and devices as the upstream launcher, then the app connects
+  to QEMU's local VNC socket and shows the framebuffer with touch and keyboard input.
+- **Tells the truth:** the UI labels the VM as `QEMU VM / TCG · NOT NATIVE` and explains what
+  is and is not emulated.
+
+### What actually runs where
+
+| Piece | Where it comes from | When | What it is |
+| --- | --- | --- | --- |
+| Amity app | This repository (GPL-2.0) | Built from source / Releases APK | Android UI, downloader, extractor, VNC client |
+| QEMU engine | [Qemu_Android](https://github.com/OakHerculesTurkey/Qemu_Android) `v0.2.1` | Fetched at **build** time by `scripts/fetch-engine.sh`, bundled in the APK | `qemu-system-aarch64` 11.1.3 for Android arm64, shipped as `lib/arm64-v8a/libqemu-system-aarch64.so` |
+| QEMU keymaps | Same release | Bundled in the APK | 34 keymap tables, extracted to app storage on first run |
+| OpenHarmony image | [harmony-contrib/ohos-qemu](https://github.com/harmony-contrib/ohos-qemu) `v20261213`, `openharmony-qemu-arm64-arm64_virt-phone.tar.gz` | Downloaded on the **device** from GitHub when you tap setup | OpenHarmony 7.0 (Release baseline) arm64 phone image: kernel, ramdisk, updater, system, vendor, sys_prod, chip_prod, userdata |
+
+QEMU is a real, executed Linux binary; the guest CPU is emulated by QEMU's TCG interpreter.
+
+## Verified so far — and what is not
+
+| Check | Result |
+| --- | --- |
+| JVM unit tests (`./gradlew testDebugUnitTest`) | **27 / 27 pass** — downloader resume, retry, HTTP 416 recovery, checksum parsing; tar extraction safety (traversal, escaping symlinks, long names, hard links); QEMU argv, drive order, kernel cmdline; RFB 3.3/3.8 client sessions; modifier-key state |
+| Debug and release APK build | **Pass**; release APK is signed with the Android debug key (see below) |
+| APK content | Verified: engine binary present and stored uncompressed, 34 keymaps, `extractNativeLibs=true`, arm64-v8a only, expected permissions and foreground-service types |
+| Running on a physical arm64 phone | **Not verified** — no arm64 device was available in the environment where this alpha was built |
+| OpenHarmony reaching the desktop / touch / keyboard input in the guest | **Not verified** |
+| Upstream image "boot tested" | **No.** The image's own manifest sets `new_package_boot_tested`, `runtime_behavior_tested` and `first_artifact_behavior_gate_passed` to `false`, and the ohos-qemu README says runtime validation for the migrated source graph is deferred |
+| Speed | **Expect it to be slow.** Upstream's README states that on Linux x86_64 "TCG is too slow for a reliable standard-system boot" and asks for KVM. Android apps cannot use KVM, so Amity is TCG-only. A first boot may take many minutes or fail |
+
+If you have an arm64 phone, trying it and reporting what happens (with the log from the VM
+screen) is the most useful contribution right now. See [Feedback](#feedback).
+
+## Requirements
+
+- An **arm64-v8a** Android phone on **Android 9 (API 28) or newer**. Other ABIs are refused.
+- **6 GB RAM or more** recommended. The VM gets 1.5–4 GB depending on device RAM (see *VM settings*).
+- **About 6 GB of free storage during setup** (1.06 GB archive + 4.84 GB unpacked image, counted
+  together with any partial download). After setup the archive is deleted, leaving about 4.9 GB.
+- A stable connection to GitHub for the download. No root, no unlocked bootloader, no ADB.
+
+## Install and first run
+
+1. Download `amity-0.1.0-alpha.1.apk` from the [Releases](../../releases) page and install it
+   (you will need to allow installing unknown apps for your browser/file manager).
+2. Open Amity. The home screen shows what your device can do and any warnings.
+3. Tap **Download & set up OpenHarmony**. Keep the app running in the background; a notification
+   shows progress. Amity fetches `SHA256SUMS` from the release, confirms it still names the hash
+   pinned in this build, downloads, verifies SHA-256, and unpacks. A failed download can be
+   resumed; a failed checksum deletes the archive and starts clean.
+4. Tap **Start OpenHarmony**. A foreground notification appears and the VM screen opens.
+   The display connects when QEMU opens its VNC socket; OpenHarmony itself may take a long time
+   to reach its first screen under TCG.
+5. If something goes wrong, the VM screen shows the QEMU log tail and offers **Retry** / **Start**
+   / **Stop**.
+
+### Controls on the VM screen
+
+- **Touch mode** (default): the finger is the mouse — tap to click, drag to drag, long-press
+  for right-click.
+- **Pad mode** (`Pad off` / `Pad on`): relative pointer — drag to move, tap to click,
+  two-finger tap for right-click.
+- **Pinch** zooms the display; two-finger drag scrolls (or pans when zoomed in).
+- **Keys** opens the Android keyboard and an extra-keys row: Esc, Tab, Ctrl, Alt, Shift, Del,
+  Enter, arrows, Home, End, PgUp, PgDn. Ctrl/Alt/Shift can be tapped once (one-shot) or tapped
+  twice (locked).
+- **Hide** collapses the controls; the small **Controls** handle brings them back.
+- **Stop** shuts QEMU down. Leaving the VM screen does **not** stop the VM; use the notification.
+
+### VM settings
+
+On the home screen you can choose the VM memory (Auto, or 1536–4096 MB) and display resolution
+(720×1280, 800×1280, 800×500, 1280×720). If Android kills QEMU on a low-memory phone, pick a
+smaller memory size. Some ROMs enable a "phantom process killer" that stops child processes;
+the device card warns you and names the Developer options setting to turn off.
+
+## Build from source
+
+Prerequisites: JDK 17 or newer (JDK 21 tested), Android SDK with **platform `android-36.1`**
+and **build-tools 36.1.0**, Git, and Bash + `curl`, `tar`, `sha256sum` (Git Bash works on Windows).
+The build uses Android Gradle Plugin 9.5.3 and Gradle 9.6.0 (via the wrapper).
+
+```bash
+git clone https://github.com/skoped/amity.git
+cd amity
+
+# 1. Fetch the pinned QEMU engine and keymaps (verified by SHA-256; not stored in git).
+#    On Windows use Git Bash: "C:/Program Files/Git/bin/bash.exe" scripts/fetch-engine.sh
+scripts/fetch-engine.sh
+
+# 2. Point Gradle at your Android SDK (or export ANDROID_HOME).
+echo "sdk.dir=/path/to/Android/Sdk" > local.properties
+
+# 3. Test and build.
+./gradlew testDebugUnitTest assembleDebug
+```
+
+- Debug APK: `app/build/outputs/apk/debug/app-debug.apk`
+- Release APK: `./gradlew assembleRelease` → `app/build/outputs/apk/release/app-release.apk`
+- `scripts/fetch-engine.sh --force` re-downloads the engine. Set `AMITY_ENGINE_CACHE` to reuse a
+  verified download.
+- CI ([.github/workflows/android.yml](.github/workflows/android.yml)) runs the same steps:
+  fetch engine, unit tests, `assembleRelease`, upload the APK artifact.
+
+**Signing:** the alpha release is **debug-signed**. Anyone can rebuild it from this repository.
+Replace the signing configuration with a real keystore before distributing it more widely.
+
+## How it works
+
+```
+MainActivity ──► SetupService (foreground, dataSync)
+                  │ 1. fetch SHA256SUMS, compare with pinned hash
+                  │ 2. resumable download  → files/downloads/<asset>.part
+                  │ 3. SHA-256 verify, secure tar.gz extraction → files/ohos-staging
+                  │ 4. move image root → files/ohos-image, write .amity-ready marker
+                  │ 5. delete archive + staging
+                  ▼
+                VmService (foreground, specialUse) ──► QEMU process (nativeLibraryDir/libqemu-system-aarch64.so)
+                  │  argv: QemuCommand.build()        ├─ -vnc unix:files/run/vnc.sock
+                  │  keymaps → files/qemu-share       ├─ -qmp unix:files/run/qmp.sock
+                  │                                    └─ serial → files/run/serial.log
+                  ▼
+                VmActivity ──► LocalSocket (vnc.sock) ──► RfbClient ──► VncView (framebuffer, touch, keyboard)
+```
+
+More detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+### Why not native?
+
+True iDroid-style native execution — OpenHarmony using your phone's actual kernel and hardware
+from inside an APK — is not possible from a normal Android app: drivers and device trees are
+board-specific, and the app sandbox has no access to raw hardware, kernel modules or block
+devices. Also, iDroid is not a Linux launcher; it implements Apple's XNU syscall layer, whereas
+OpenHarmony already speaks Linux syscalls — its hard part is the device port, not the syscall
+layer. The QEMU VM is the honest, working-today step in that direction. The full reasoning and
+what a native port would actually require are in [docs/FEASIBILITY.md](docs/FEASIBILITY.md).
+
+## Known limitations (alpha)
+
+- **Slow:** TCG software emulation only. No KVM/HVF, no GPU acceleration.
+- **No audio output:** the guest sees an ES1370 sound card, but QEMU is told to use no audio backend.
+- **No camera, sensors, Bluetooth, telephony or Wi-Fi bridging.** Guest networking is QEMU user-mode
+  (slirp) over the phone's connection, with the phone's DNS servers written to a resolv.conf.
+- **No HDC / ADB port forwarding** to the guest (deliberately omitted).
+- **No snapshots or suspend.** Stopping ends the VM; the image is reset by *Reinstall image*.
+- **Display behaviour unverified on real hardware:** the controls/extra-keys row, soft keyboard
+  overlay and immersive insets were written for phones but only compile-tested here.
+- **16 KB page-size devices** may or may not run the prebuilt engine; the home screen warns if it
+  detects one.
+- **Image is large and pinned:** if upstream replaces the release files, setup stops safely and
+  asks for a newer Amity build. A new image requires a code change in `AmityConfig`.
+
+## Project layout
+
+```
+app/src/main/java/com/amity/app/
+  MainActivity.java        Home screen: setup status, device report, VM settings, explanation
+  SetupService.java        Foreground service: checksum gate, download, verify, extract, install
+  VmService.java           Foreground service: starts QEMU, pumps logs, stops it
+  VmActivity.java          VM screen: VNC display, top bar, extra keys, panels, reconnect
+  LocalConn.java           Unix-socket connection to QEMU (adapted from Qemu_Android)
+  core/                    AmityConfig, Downloader, TarExtractor, QemuCommand, ImageStore,
+                           EngineAssets, DeviceReport, Setup, Vm, VmSettings
+  ui/                      Ui helpers, VncView (framebuffer + touch/keyboard)
+  vnc/                     RfbClient, Keysyms, Modifiers (adapted from Qemu_Android)
+app/src/test/java/         JVM unit tests (downloader, tar extractor, QEMU argv, RFB, modifiers)
+scripts/fetch-engine.sh    Pinned QEMU engine fetch/copy used by local builds and CI
+docs/                      ARCHITECTURE.md, FEASIBILITY.md
+```
+
+## Feedback
+
+Open an issue on this repository. Useful details: phone model, Android version, RAM, whether
+setup completed, and what the VM screen log shows (the last lines of the QEMU output and the
+serial log excerpt shown there). Please do not paste personal data from inside OpenHarmony.
+
+## License
+
+Amity is free software under **GPL-2.0-or-later** — see [LICENSE](LICENSE). The bundled QEMU
+engine is GPL-2.0-or-later software from Qemu_Android; several VNC/input source files are adapted
+from Qemu_Android; the OpenHarmony image is downloaded from ohos-qemu and is not redistributed by
+this project. Full attributions: [NOTICE.md](NOTICE.md).
