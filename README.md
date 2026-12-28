@@ -10,12 +10,23 @@ programs through a native engine, and boots the full desktop with a bundled QEMU
 > generic `virt` ARM64 machine and OpenHarmony boots inside it. No root, no flashing, no
 > changes to Android.
 
-**Status:** `0.2.0-alpha.7` — early developer preview. **Two engines.** The **native engine**
+**Status:** `0.2.0-alpha.8` — early developer preview. **Two engines.** The **native engine**
 runs individual OpenHarmony programs (the shell, iptables, resize2fs) directly on the phone's
 CPU, with no QEMU. The **virtual machine** is still the only engine that boots the OpenHarmony
 desktop, and it is QEMU/TCG — not native. Native OpenHarmony boot has not been achieved.
 
-`0.2.0-alpha.7` is a **native backend + Material 3 Expressive UI** release:
+`0.2.0-alpha.8` fixes the shim crash seen on a real phone (OnePlus CPH2747, Android 17) with
+alpha.7. The shell loaded and entered the guest, then died with **exit 159 (SIGSYS)** on its
+first trapped syscall. Cause: on arm64 the kernel returns from a signal handler through the
+**vDSO** trampoline (`__kernel_rt_sigreturn`), and the shim's seccomp gate trapped *every*
+syscall outside its own text — including that trampoline's `rt_sigreturn`, while SIGSYS was
+still blocked for the handler. seccomp therefore killed the process with SIGSYS. The gate now
+lets the kernel vDSO range through as well (the vDSO only holds the signal-return trampoline
+and clock functions; no guest can use it to escape), prints the vDSO range at startup, and with
+`OHSHIM_VERBOSE=1` logs each of the first 250 trapped syscalls and its result so the next
+phone log shows exactly how far the guest gets. **Still awaiting the phone result** for alpha.8.
+
+`0.2.0-alpha.7` was the **native backend + Material 3 Expressive UI** release:
 
 - **Native backend (M2 groundwork):** a new `NativeBackend` drives the native engine. It reads
   each program's ELF `DT_NEEDED` chain out of `system.img`, copies the program and every
@@ -137,7 +148,7 @@ QEMU is a real, executed Linux binary; the guest CPU is emulated by QEMU's TCG i
 | --- | --- |
 | JVM unit tests (`./gradlew testDebugUnitTest`) | **54 / 54 pass** — ELF64 dependency parsing, native-console command parsing, native backend presets; downloader resume, retry, HTTP 416 recovery, checksum parsing; tar extraction safety (traversal, escaping symlinks, long names, hard links); QEMU argv, drive order, kernel cmdline; RFB 3.3/3.8 client sessions; modifier-key state; gate-check verdicts (ALL OK line, refused, killed by SIGSYS, missing probe, output cap); native-test verdicts (hello line, refused, SIGSYS, missing shim/guest root); troubleshooting-log layout |
 | Debug and release APK build | **Pass**; release APK is signed with the Android debug key (see below) |
-| Native library extraction (alpha.7) | Verified on the desktop JVM against the real pinned `system.img`: `resize2fs` materialised with `libext2fs.z.so`, `libext2_com_err.z.so`, `libext2_e2p.z.so` and `libc.so`; `iptables` with `libc.so`; a scan found 20 runnable `/system/bin` binaries. Execution of the new console presets still has to be confirmed on the phone |
+| Native library extraction (alpha.7) | Verified on the desktop JVM against the real pinned `system.img`: `resize2fs` materialised with `libext2fs.z.so`, `libext2_com_err.z.so`, `libext2_e2p.z.so` and `libc.so`; `iptables` with `libc.so`; a scan found 20 runnable `/system/bin` binaries. Execution of the new console presets still has to be confirmed on the phone. Alpha.7 phone report (OnePlus CPH2747, Android 17): gate check `WORKS`, M1 shim entered the guest then died with SIGSYS (159) — root cause found (vDSO signal-return trampoline trapped by the gate) and fixed in alpha.8; alpha.8 still needs its phone run |
 | APK content | Verified: probe (`lib/arm64-v8a/libohgate.so`), shim (`lib/arm64-v8a/libohshim.so`) and engine binary present, 34 keymaps, `extractNativeLibs=true`, arm64-v8a only, expected permissions and foreground-service types |
 | App launch and home screen | **Pass** — on an Android 15 (API 35) x86_64 emulator with ARM translation (that run is how the startup crash in `0.1.0-alpha.1` / `0.2.0-alpha.1` was found and confirmed fixed), and on a physical arm64 phone running `0.2.0-alpha.2` (user report, 28 Dec 2026) |
 | Gate check result | **Pass on a physical arm64 phone** (user report, 28 Dec 2026): with `0.2.0-alpha.3` the probe installed its `SECCOMP_RET_TRAP` gate inside Amity's app sandbox without root, trapped and forwarded guest write/getpid/getuid/unused, guest getpid equalled host getpid, host getpid was untrapped, the unknown syscall returned `-ENOSYS`, and the card reported *Gate works inside Amity's sandbox* (exit code 0, `ohgate: ALL OK`, 4 traps). `0.2.0-alpha.2` had shown the same passing checks but misreported them as failed because its total expected 5 traps. On the x86_64 emulator the arm64 probe is executed through ARM translation and dies inside the translator (exit 139, no output), which says nothing about a real phone |
@@ -161,7 +172,7 @@ screen) is the most useful contribution right now. See [Feedback](#feedback).
 
 ## Install and first run
 
-1. Download the latest `amity-0.2.0-alpha.7.apk` from the [Releases](../../releases) page and install it
+1. Download the latest `amity-0.2.0-alpha.8.apk` from the [Releases](../../releases) page and install it
    (you will need to allow installing unknown apps for your browser/file manager).
 2. Open Amity. The home screen shows what your device can do and any warnings. Optional: tap
    **Run gate check** in the *Syscall gate check* card. It takes a moment and reports either

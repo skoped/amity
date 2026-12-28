@@ -6,7 +6,7 @@
  *
  *   - maps the guest ELF (and its musl interpreter /lib/ld-musl-aarch64.so.1) itself,
  *   - installs a SECCOMP_RET_TRAP filter that traps EVERY syscall whose instruction
- *     pointer is not inside this shim's own executable mapping,
+ *     pointer is not inside this shim's own executable mapping or the kernel vDSO,
  *   - answers each trapped syscall from the SIGSYS handler: re-issues it from the
  *     shim's code with raw `svc #0` (outside the filter only by IP), rewriting
  *     absolute guest paths into the guest root directory,
@@ -55,6 +55,7 @@ static int g_verbose;
 static volatile long g_syscalls;   /* trapped syscalls forwarded so far */
 static volatile long g_paths;      /* how many of those had a rewritten path */
 static volatile long g_bad;        /* traps from outside guest code that we did not expect */
+static volatile long g_traced;     /* trapped syscalls logged so far (verbose, capped) */
 static const char *g_prog_guest;   /* guest path of the running program, e.g. /system/bin/sh */
 static char g_prog_host[PATHBUF];  /* host path of that program inside the guest root */
 
@@ -208,6 +209,11 @@ static void on_sigsys(int sig, siginfo_t *info, void *vctx)
         return;
     }
 
+    /* Verbose diagnostics: name the first few trapped syscalls and what they returned.
+       "host rejected syscall N" style logging (docs/NATIVE-RUNTIME.md 6.1). */
+    long trace = 0;
+    if (g_verbose && g_traced < 250) trace = ++g_traced;
+
     /* The guest must see itself, not libohshim.so, through /proc/self/exe: ling and
        mksh both look at their own path. readlinkat gets the guest path; openat gets the file. */
     if (nr == SYS_readlinkat && g_prog_guest != NULL) {
@@ -222,6 +228,7 @@ static void on_sigsys(int sig, siginfo_t *info, void *vctx)
             }
             g_syscalls++;
             regs[0] = (unsigned long long)n;
+            if (trace) vlog("ohshim: trap %ld syscall readlinkat(/proc/self/exe) -> %ld\n", trace, (long)n);
             return;
         }
     }
@@ -230,7 +237,9 @@ static void on_sigsys(int sig, siginfo_t *info, void *vctx)
         if (p != NULL && strcmp(p, "/proc/self/exe") == 0) {
             a[1] = (long)(uintptr_t)g_prog_host;
             g_syscalls++;
-            regs[0] = (unsigned long long)raw_syscall6(nr, a[0], a[1], a[2], a[3], a[4], a[5]);
+            long oret = raw_syscall6(nr, a[0], a[1], a[2], a[3], a[4], a[5]);
+            regs[0] = (unsigned long long)oret;
+            if (trace) vlog("ohshim: trap %ld syscall openat(/proc/self/exe) -> %ld\n", trace, oret);
             return;
         }
     }
@@ -254,27 +263,57 @@ static void on_sigsys(int sig, siginfo_t *info, void *vctx)
     g_syscalls++;
     long ret = raw_syscall6(nr, a[0], a[1], a[2], a[3], a[4], a[5]);
     regs[0] = (unsigned long long)ret;
+    if (trace) {
+        /* A syscall the *host* refused (as opposed to one the guest should not have made)
+           shows up here as an errno the guest did not expect. */
+        vlog("ohshim: trap %ld syscall %ld(x0=%ld) -> %ld%s\n", trace, nr, a[0], ret,
+             ret == -ENOSYS ? "  (host: no such syscall)" : "");
+    }
 }
 
-static int install_gate(uintptr_t lo, uintptr_t hi)
+/*
+ * Program header copy of the filter below, with [lo,hi) allowed twice: once for the shim's
+ * own text and once for the kernel vDSO. The vDSO range is essential, not an optimisation:
+ * on arm64 the kernel does not take a restorer from sigaction; it sets the signal handler's
+ * return address (x30) to __kernel_rt_sigreturn inside the vDSO, which runs
+ * `mov x8, #__NR_rt_sigreturn; svc #0`. With the alpha.5 filter that svc was trapped like a
+ * guest syscall, while SIGSYS was still blocked for the handler, so seccomp killed the process
+ * with SIGSYS (exit 159) the first time any guest syscall returned. ohgate never hit this
+ * because its filter traps only a narrow range and allows everything else.
+ *
+ *   ip = instruction_pointer
+ *   if hi32(ip)==hi32(shim) and lo32(shim)<=lo32(ip)<hi32word(shim) -> ALLOW
+ *   if hi32(ip)==hi32(vdso) and lo32(vdso)<=lo32(ip)<hi32word(vdso) -> ALLOW
+ *   otherwise -> TRAP
+ */
+static int install_gate(uintptr_t lo, uintptr_t hi, uintptr_t vlo, uintptr_t vhi)
 {
     uint32_t lo_lo = (uint32_t)lo, hi_lo = (uint32_t)hi;
     uint32_t lo_hi = (uint32_t)(lo >> 32), hi_hi = (uint32_t)(hi >> 32);
+    uint32_t vlo_lo = (uint32_t)vlo, vhi_lo = (uint32_t)vhi;
+    uint32_t vlo_hi = (uint32_t)(vlo >> 32), vhi_hi = (uint32_t)(vhi >> 32);
     if (lo_hi != hi_hi) {
         fprintf(stderr, "ohshim: shim mapping crosses a 4 GiB boundary (%#lx..%#lx); unsupported\n",
                 (unsigned long)lo, (unsigned long)hi);
         return -1;
     }
+    if (vhi_hi != vlo_hi) vhi_lo = 0xffffffffu; /* vDSO crosses 4 GiB: allow to the end of its word */
     struct sock_filter filter[] = {
+        /* shim range */
         BPF_STMT(BPF_LD | BPF_W | BPF_ABS, (uint32_t)offsetof(struct seccomp_data, instruction_pointer) + 4),
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, hi_hi, 0, 5),  /* high word differs -> TRAP */
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, hi_hi, 0, 4),      /* 1: hi differs -> vDSO check (6) */
         BPF_STMT(BPF_LD | BPF_W | BPF_ABS, (uint32_t)offsetof(struct seccomp_data, instruction_pointer)),
-        BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, lo_lo, 0, 3),  /* ip < lo  -> TRAP */
-        BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, hi_lo, 3, 0),  /* ip >= hi -> TRAP */
-        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
-        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),      /* padding (unreachable) */
-        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP),
-        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP),       /* padding target of the hi compare */
+        BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, lo_lo, 0, 8),      /* 3: ip < lo  -> TRAP (12) */
+        BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, hi_lo, 7, 0),      /* 4: ip >= hi -> TRAP (12) */
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),          /* 5: shim */
+        /* vDSO range */
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, (uint32_t)offsetof(struct seccomp_data, instruction_pointer) + 4),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, vlo_hi, 0, 4),     /* 7: hi differs -> TRAP (12) */
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, (uint32_t)offsetof(struct seccomp_data, instruction_pointer)),
+        BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, vlo_lo, 0, 2),     /* 9: ip < vdso lo -> TRAP (12) */
+        BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, vhi_lo, 1, 0),     /* 10: ip >= vdso hi -> TRAP (12) */
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),          /* 11: vDSO */
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP),           /* 12 */
     };
     struct sock_fprog prog = {
         .len = (unsigned short)(sizeof(filter) / sizeof(filter[0])),
@@ -332,6 +371,32 @@ static int find_own_range(void)
     if (hi <= lo) return -1;
     g_self_lo = lo;
     g_self_hi = hi;
+    return 0;
+}
+
+static uintptr_t g_vdso_lo, g_vdso_hi;
+
+/*
+ * The kernel vDSO range, from AT_SYSINFO_EHDR and the ELF program headers mapped there.
+ * It holds the signal-return trampoline (see install_gate), so the gate must let it through.
+ */
+static int find_vdso_range(void)
+{
+    uintptr_t base = (uintptr_t)getauxval(AT_SYSINFO_EHDR);
+    if (base == 0) return -1;
+    const Elf64_Ehdr *eh = (const Elf64_Ehdr *)base;
+    if (memcmp(eh->e_ident, ELFMAG, SELFMAG) != 0 || eh->e_ident[EI_CLASS] != ELFCLASS64) return -1;
+    if (eh->e_phoff + (uint64_t)eh->e_phnum * eh->e_phentsize > 65536) return -1;
+    const Elf64_Phdr *ph = (const Elf64_Phdr *)(base + eh->e_phoff);
+    uintptr_t hi = 0;
+    for (int i = 0; i < eh->e_phnum; i++) {
+        if (ph[i].p_type != PT_LOAD) continue;
+        uintptr_t e = base + (uintptr_t)ph[i].p_vaddr + (uintptr_t)ph[i].p_memsz;
+        if (e > hi) hi = e;
+    }
+    if (hi <= base) return -1;
+    g_vdso_lo = base;
+    g_vdso_hi = hi;
     return 0;
 }
 
@@ -663,12 +728,19 @@ int main(int argc, char **argv)
         return 4;
     }
     printf("ohshim: shim code    [%#lx, %#lx)\n", (unsigned long)g_self_lo, (unsigned long)g_self_hi);
+    if (find_vdso_range() == 0) {
+        printf("ohshim: kernel vdso  [%#lx, %#lx) allowed for signal return\n",
+               (unsigned long)g_vdso_lo, (unsigned long)g_vdso_hi);
+    } else {
+        g_vdso_lo = g_vdso_hi = 0;
+        printf("ohshim: no kernel vdso found; signal return will not work\n");
+    }
 
     if (chdir(g_root) != 0) {
         fprintf(stderr, "ohshim: chdir(%s): %s\n", g_root, strerror(errno));
         return 4;
     }
-    if (install_gate(g_self_lo, g_self_hi) != 0) {
+    if (install_gate(g_self_lo, g_self_hi, g_vdso_lo, g_vdso_hi) != 0) {
         return 4; /* sandbox refused the gate */
     }
     printf("ohshim: seccomp gate installed; entering guest\n");

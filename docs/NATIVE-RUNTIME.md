@@ -199,7 +199,7 @@ Each milestone is useful without the next, and each is testable on a phone.
 | # | Milestone | What it proves |
 | --- | --- | --- |
 | **M0** | `ohgate` probe: guest code executes `svc` from its own range, the seccomp filter traps it, the `SIGSYS` handler re-issues the call outside the filter and returns the result; a non-trapped syscall still passes straight through | Android's sandbox permits the iDroid mechanism on the phone (it is iDroid's `spikes/p0probe.c` step) — **confirmed on a physical arm64 phone with 0.2.0-alpha.3 (user report, 28 Dec 2026): gate installed, 4 traps forwarded, `ohgate: ALL OK`, exit code 0** |
-| **M1** | Guest root materialised in app storage; one unmodified musl binary from the image runs ("hello, musl binary") | The ELF loader, path rewrite and `fork`/`exec` model work — **`ohshim` written and cross-compiled; since 0.2.0-alpha.4 the home screen's "Run native test" runs `/system/bin/sh -c "echo hello from OpenHarmony musl"` through it. First phone run (alpha.4, user's arm64 phone): guest root materialised, then `ohshim` died with SIGSEGV (exit 139, no output) because `load_elf` copied segments into already-protected mappings and stdout was fully buffered. Alpha.5 maps the image RW, copies, then `mprotect`s per segment, and unbuffers stdout. Fixed and rebuilt; still awaiting the next phone result (alpha.5/6/7 include the fix)** |
+| **M1** | Guest root materialised in app storage; one unmodified musl binary from the image runs ("hello, musl binary") | The ELF loader, path rewrite and `fork`/`exec` model work — **`ohshim` written and cross-compiled; since 0.2.0-alpha.4 the home screen's "Run native test" runs `/system/bin/sh -c "echo hello from OpenHarmony musl"` through it. First phone run (alpha.4, user's arm64 phone): guest root materialised, then `ohshim` died with SIGSEGV (exit 139, no output) because `load_elf` copied segments into already-protected mappings and stdout was fully buffered. Alpha.5 maps the image RW, copies, then `mprotect`s per segment, and unbuffers stdout. Second phone run (alpha.7, OnePlus CPH2747, Android 17, 28 Dec 2026): the shell and musl loader loaded and the shim printed `seccomp gate installed; entering guest`, then died with exit 159 (SIGSYS). Cause: on arm64 the kernel returns from a signal handler through the vDSO trampoline (`__kernel_rt_sigreturn`), and the gate trapped that `rt_sigreturn` like a guest syscall while SIGSYS was still blocked for the handler, so seccomp killed the process. Alpha.8 lets the vDSO range through the gate and traces the first 250 trapped syscalls when `OHSHIM_VERBOSE=1`. **Fix built and shipped in 0.2.0-alpha.8; awaiting its phone result** |
 | **M2** | `init` runs far enough to log; parameter service answers | The virtualisation of `mount`/`mknod`/`setuid` is good enough for the real PID 1. **Not reached.** Alpha.7 lays the groundwork only: a native console runs other image binaries (iptables, resize2fs) by extracting their complete DT_NEEDED chain, and the `NativeBackend` facade replaces the single hard-coded sh test. `init` itself has not been attempted |
 | **M3** | `samgr`, `foundation`, `render_service` start; the first frame reaches the app's Surface (CPU copy); touch arrives through the synthetic input device | The OH system services tolerate the shim; display and input links exist |
 | **M4** | Launcher visible, touch works, an ArkUI app starts through `appspawn` | The system is usable at software-rendering speed |
@@ -232,12 +232,16 @@ Each milestone is useful without the next, and each is testable on a phone.
   when there is one, at fresh `mmap` addresses; builds the initial guest stack (argc/argv/envp,
   `AT_PHDR`/`AT_ENTRY`/`AT_BASE`/`AT_RANDOM`, no `AT_SYSINFO_EHDR`); installs a
   `SECCOMP_RET_TRAP` filter that traps every syscall issued outside its own `PT_LOAD` range
-  (found from `AT_PHDR`); and answers each trap in the `SIGSYS` handler with a raw `svc #0`
+  (found from `AT_PHDR`) **and outside the kernel vDSO** (found from `AT_SYSINFO_EHDR`; the
+  vDSO holds the arm64 signal-return trampoline `__kernel_rt_sigreturn`, whose `rt_sigreturn`
+  must be allowed or the first handler return kills the process with SIGSYS); and answers each
+  trap in the `SIGSYS` handler with a raw `svc #0`
   issued from the shim's own code. Absolute guest paths are rewritten into the guest root
   (lexically, with `..` clamped at the root); `/proc/`, `/sys/` and the basic `/dev` nodes pass
   through; `/proc/self/exe` is answered as the guest program so the musl loader and mksh see
   themselves. Exit codes: 2 usage, 3 load error, 4 gate/setup refused; `OHSHIM_VERBOSE=1` logs
-  every rewritten path to stderr.
+  every rewritten path to stderr, and the first 250 trapped syscalls with their arguments and
+  return values (`trap N syscall M(x0=…) -> ret`, marked `host: no such syscall` for ENOSYS).
 - `Ext4Reader.java` — a small read-only ext4 reader (pure Java) used to pull the guest files
   out of `files/ohos-image/<root>/images/system.img` on the device: no mount, no root.
 - `NativeGuest.java` — materialises the M1 guest root in `files/oh-native/root`
@@ -292,12 +296,31 @@ the start of `main` makes every `ohshim:` line reach the log even if a later ste
 This workspace has no arm64 Android runtime (the x86_64 emulator's ARM translation kills static
 arm64 binaries, exit 139), so the fixed shim is cross-compiled and reviewed here but the result
 must come from a phone; `Ext4Reader` was verified against the real pinned `system.img` on a
-desktop JVM (extracted files hashed identically to an independent Python reader). The
-known gaps to expect in the next hardware run: the OHOS musl loader's namespace logic (it may
-decide permissions from `/proc/self/cmdline` or `/proc/self/maps`, which still show the host
-side), guest threads (`clone` is forwarded naively and would not return into the guest), and
-syscalls the app sandbox itself refuses (would surface as a per-syscall error or exit 159).
-M2–M6 (init, system services, display, launcher) are future work. None of the alpha.7 native
+desktop JVM (extracted files hashed identically to an independent Python reader).
+
+**Second phone run — 0.2.0-alpha.7, OnePlus CPH2747 (Android 17, API 37), 28 December 2026
+(user log):** gate check `WORKS` (`ohgate: ALL OK`). Native test verdict REFUSED, exit code 159,
+output ending `ohshim: seccomp gate installed; entering guest`. Everything before the gate was
+right: guest root present, `/system/bin/sh` (301736 bytes) and `/lib/ld-musl-aarch64.so.1`
+(1479896 bytes) mapped at fresh addresses, guest stack built, gate installed, guest entered —
+and no path had been rewritten yet, so the program died on one of its very first syscalls.
+The cause is the arm64 signal-return path: the kernel sets the handler's return address (x30)
+to `__kernel_rt_sigreturn` in the **vDSO**, which executes `mov x8, #__NR_rt_sigreturn; svc #0`.
+The alpha.5–alpha.7 gate allowed only the shim's own text, so that `svc` from the vDSO page was
+trapped as if it were guest code. SIGSYS is blocked while its own handler runs, so seccomp's
+rule "a blocked SIGSYS trap kills the process with SIGSYS" applied: the very first trapped
+guest syscall was forwarded successfully, the handler returned, and the restorer's syscall
+killed the process with exit 159. (`ohgate` never showed this because its filter traps a
+narrow range and allows everything else, the vDSO included.) Alpha.8 adds the vDSO range
+(`AT_SYSINFO_EHDR` plus its PT_LOADs) to the filter's allowed set, prints it on startup, and
+traces the first 250 trapped syscalls under `OHSHIM_VERBOSE=1`.
+
+The known gaps to expect in the next hardware run: the OHOS musl loader's namespace logic (it
+may decide permissions from `/proc/self/cmdline` or `/proc/self/maps`, which still show the
+host side), guest threads (`clone` is forwarded naively and would not return into the guest),
+`fork`/`execve` of a second guest program, and syscalls the app sandbox itself refuses (they
+return EPERM to the guest; the verbose trap log will show which).
+M2–M6 (init, system services, display, launcher) are future work. None of the alpha.7/8 native
 console commands has been executed on an arm64 phone in this workspace; the extraction step is
 verified on the JVM, the execution step still needs the phone.
 
