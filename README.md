@@ -10,9 +10,18 @@ QEMU engine.
 > generic `virt` ARM64 machine and OpenHarmony boots inside it. No root, no flashing, no
 > changes to Android.
 
-**Status:** `0.2.0-alpha.4` — early developer preview. The virtual machine is still the working
-engine (QEMU/TCG, not native). `0.2.0-alpha.4` adds the first step of the native route and a
-troubleshooting log:
+**Status:** `0.2.0-alpha.5` — early developer preview. The virtual machine is still the working
+engine (QEMU/TCG, not native).
+
+`0.2.0-alpha.4` added the first step of the native route (M1 prototype) and the troubleshooting
+log export. Its first hardware run (user's arm64 phone, 28 December 2026) materialised the guest
+root and the save-log button produced a full log, but the native test itself reported
+**Native test failed, exit code 139 (SIGSEGV), no output**. The cause was in `ohshim`: it copied
+each ELF segment into memory *after* giving it its final read-only/executable protections, so
+the first copy into the code segment faulted, and its stdout was fully buffered (a pipe) so the
+crash swallowed every line it had printed. `0.2.0-alpha.5` fixes both: the shim now maps the
+whole image read-write, copies the segments, and only then applies the segment protections; and
+its output is unbuffered, so any future failure leaves its `ohshim:` trace in the saved log.
 
 - **Run native test (milestone M1 of the native route, prototype):** reads one unmodified
   OpenHarmony musl program out of the installed `system.img` — the system shell,
@@ -22,11 +31,13 @@ troubleshooting log:
   guest syscall with a `SECCOMP_RET_TRAP` filter and re-issues it through the `SIGSYS` handler,
   rewriting absolute guest paths into a private guest root built from `system.img` by a pure-Java
   ext4 reader. It runs **that one guest binary only**; OpenHarmony's init, services, graphics and
-  apps do not run this way yet. **Not yet run on a phone** — the first hardware result is pending.
+  apps do not run this way yet. **Not confirmed on a phone yet** — the alpha.4 run crashed, and
+  the alpha.5 fix is awaiting its first hardware result.
 - **Save log file (troubleshooting):** one text file with the app version, device details, the
   last gate check and native test (verdict, exit code, full output) and the QEMU log tail, saved
   where you choose through Android's file picker (plus a copy in
-  `Android/data/com.amity.app/files/logs/amity-log.txt`). Nothing is uploaded.
+  `Android/data/com.amity.app/files/logs/amity-log.txt`). Nothing is uploaded. Confirmed on the
+  user's phone with `0.2.0-alpha.4` (its log is how the exit-139 bug above was found).
 - Still in: the **syscall gate check** (M0), which on a physical arm64 phone with
   `0.2.0-alpha.3` reports **Gate works inside Amity's sandbox** (exit code 0, `ohgate: ALL OK`,
   user report, 28 December 2026), and the bundled QEMU VM, which boots as far as the
@@ -83,8 +94,8 @@ QEMU is a real, executed Linux binary; the guest CPU is emulated by QEMU's TCG i
 | App launch and home screen | **Pass** — on an Android 15 (API 35) x86_64 emulator with ARM translation (that run is how the startup crash in `0.1.0-alpha.1` / `0.2.0-alpha.1` was found and confirmed fixed), and on a physical arm64 phone running `0.2.0-alpha.2` (user report, 28 Dec 2026) |
 | Gate check result | **Pass on a physical arm64 phone** (user report, 28 Dec 2026): with `0.2.0-alpha.3` the probe installed its `SECCOMP_RET_TRAP` gate inside Amity's app sandbox without root, trapped and forwarded guest write/getpid/getuid/unused, guest getpid equalled host getpid, host getpid was untrapped, the unknown syscall returned `-ENOSYS`, and the card reported *Gate works inside Amity's sandbox* (exit code 0, `ohgate: ALL OK`, 4 traps). `0.2.0-alpha.2` had shown the same passing checks but misreported them as failed because its total expected 5 traps. On the x86_64 emulator the arm64 probe is executed through ARM translation and dies inside the translator (exit 139, no output), which says nothing about a real phone |
 | Running on a physical arm64 phone | **Partially verified** (user report, 28 Dec 2026): `0.2.0-alpha.2` installs, opens, runs the gate check, and the bundled QEMU VM starts and shows the OpenHarmony splash screen. Reaching the guest desktop has not been confirmed |
-| Native test (M1, `ohshim`) | **Not yet run on a phone.** The shim cross-compiles cleanly and its Java side is unit-tested, and the ext4 reader that pulls the guest files out of `system.img` was checked byte-for-byte against the real pinned image on a desktop JVM (hashes of `/system/bin/sh`, `/lib/ld-musl-aarch64.so.1` and the loader config files matched). It cannot run on the x86_64 emulator (arm64 binaries die in ARM translation) or on the build machine, so the first real result must come from an arm64 phone |
-| Troubleshooting log | Built and written on the desktop JVM (layout unit-tested); the on-device file picker flow has not yet been exercised on a phone |
+| Native test (M1, `ohshim`) | **Not confirmed on a phone yet.** First hardware run (user's arm64 phone, `0.2.0-alpha.4`): the guest root was materialised from `system.img` on the device, but `ohshim` died with SIGSEGV (exit code 139) and printed nothing — it copied ELF segments into mappings that were already read-only/executable, with fully buffered stdout. `0.2.0-alpha.5` maps the image read-write, copies, then applies protections, and unbuffers stdout; that fix is cross-compiled and reviewed here but cannot be executed on the build machine or the x86_64 emulator (arm64 binaries die in ARM translation), so the next result must come from an arm64 phone. The ext4 reader's output was checked byte-for-byte against the real pinned image on a desktop JVM (hashes of `/system/bin/sh`, `/lib/ld-musl-aarch64.so.1` and the loader config files matched) |
+| Troubleshooting log | **Confirmed on the user's phone with `0.2.0-alpha.4`**: the exported log carried device details, image marker, guest-root listing, gate and native results (verdict, exit code, output) and the QEMU log tail |
 | OpenHarmony reaching the desktop / touch / keyboard input in the guest | **Not verified** |
 | Upstream image "boot tested" | **No.** The image's own manifest sets `new_package_boot_tested`, `runtime_behavior_tested` and `first_artifact_behavior_gate_passed` to `false`, and the ohos-qemu README says runtime validation for the migrated source graph is deferred |
 | Speed | **Expect it to be slow.** Upstream's README states that on Linux x86_64 "TCG is too slow for a reliable standard-system boot" and asks for KVM. Android apps cannot use KVM, so Amity is TCG-only. A first boot may take many minutes or fail |
@@ -102,7 +113,7 @@ screen) is the most useful contribution right now. See [Feedback](#feedback).
 
 ## Install and first run
 
-1. Download `amity-0.2.0-alpha.4.apk` from the [Releases](../../releases) page and install it
+1. Download the latest `amity-0.2.0-alpha.5.apk` from the [Releases](../../releases) page and install it
    (you will need to allow installing unknown apps for your browser/file manager).
 2. Open Amity. The home screen shows what your device can do and any warnings. Optional: tap
    **Run gate check** in the *Syscall gate check* card. It takes a moment and reports either

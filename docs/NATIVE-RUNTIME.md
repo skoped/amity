@@ -199,7 +199,7 @@ Each milestone is useful without the next, and each is testable on a phone.
 | # | Milestone | What it proves |
 | --- | --- | --- |
 | **M0** | `ohgate` probe: guest code executes `svc` from its own range, the seccomp filter traps it, the `SIGSYS` handler re-issues the call outside the filter and returns the result; a non-trapped syscall still passes straight through | Android's sandbox permits the iDroid mechanism on the phone (it is iDroid's `spikes/p0probe.c` step) — **confirmed on a physical arm64 phone with 0.2.0-alpha.3 (user report, 28 Dec 2026): gate installed, 4 traps forwarded, `ohgate: ALL OK`, exit code 0** |
-| **M1** | Guest root materialised in app storage; one unmodified musl binary from the image runs ("hello, musl binary") | The ELF loader, path rewrite and `fork`/`exec` model work — **`ohshim` written and cross-compiled; since 0.2.0-alpha.4 the home screen's "Run native test" runs `/system/bin/sh -c "echo hello from OpenHarmony musl"` through it; awaiting the first phone result** |
+| **M1** | Guest root materialised in app storage; one unmodified musl binary from the image runs ("hello, musl binary") | The ELF loader, path rewrite and `fork`/`exec` model work — **`ohshim` written and cross-compiled; since 0.2.0-alpha.4 the home screen's "Run native test" runs `/system/bin/sh -c "echo hello from OpenHarmony musl"` through it. First phone run (alpha.4, user's arm64 phone): guest root materialised, then `ohshim` died with SIGSEGV (exit 139, no output) because `load_elf` copied segments into already-protected mappings and stdout was fully buffered. Alpha.5 maps the image RW, copies, then `mprotect`s per segment, and unbuffers stdout. Fixed and rebuilt; awaiting the next phone result** |
 | **M2** | `init` runs far enough to log; parameter service answers | The virtualisation of `mount`/`mknod`/`setuid` is good enough for the real PID 1 |
 | **M3** | `samgr`, `foundation`, `render_service` start; the first frame reaches the app's Surface (CPU copy); touch arrives through the synthetic input device | The OH system services tolerate the shim; display and input links exist |
 | **M4** | Launcher visible, touch works, an ArkUI app starts through `appspawn` | The system is usable at software-rendering speed |
@@ -253,12 +253,22 @@ Each milestone is useful without the next, and each is testable on a phone.
   (**Run native test**) and a *Troubleshooting* card (**Save log file…**) that exports the last
   gate and native results, device details and QEMU log tail to a user-chosen file.
 
-What is **not** verified: M0 is confirmed on hardware (see above). **M1 has not been run on a
-phone yet** — this workspace has no arm64 Android runtime (the x86_64 emulator's ARM translation
-kills static arm64 binaries, exit 139), so `ohshim` has only been cross-compiled, read through
-and tested via its Java wrapper; `Ext4Reader` was verified against the real pinned `system.img`
-on a desktop JVM (extracted files hashed identically to an independent Python reader). The
-known gaps to expect on first hardware runs: the OHOS musl loader's namespace logic (it may
+What is **not** verified: M0 is confirmed on hardware (see above). **M1 has been run once on a
+phone and did not pass yet.** On 0.2.0-alpha.4 (user's arm64 phone, 28 December 2026) the
+troubleshooting log showed the guest root and all extracted files present, and the native test
+reported *Native test failed*, exit code 139 (SIGSEGV), output "(no output)". Two defects in
+`ohshim` explain that exactly: `load_elf` mapped each segment with its final protections and
+then `memcpy`'d the file bytes into the read-only/executable code segment (a write fault,
+SIGSEGV), and stdout was fully buffered (it is a pipe), so nothing printed before the crash
+reached the log. Both are fixed in `ohshim.c` for 0.2.0-alpha.5: the whole image span is mapped
+`PROT_READ|PROT_WRITE`, every segment's file bytes are copied while it is writable, and only then
+is each segment's page range restricted with `mprotect`; `setvbuf(stdout, NULL, _IONBF, 0)` at
+the start of `main` makes every `ohshim:` line reach the log even if a later step faults.
+This workspace has no arm64 Android runtime (the x86_64 emulator's ARM translation kills static
+arm64 binaries, exit 139), so the fixed shim is cross-compiled and reviewed here but the result
+must come from a phone; `Ext4Reader` was verified against the real pinned `system.img` on a
+desktop JVM (extracted files hashed identically to an independent Python reader). The
+known gaps to expect in the next hardware run: the OHOS musl loader's namespace logic (it may
 decide permissions from `/proc/self/cmdline` or `/proc/self/maps`, which still show the host
 side), guest threads (`clone` is forwarded naively and would not return into the guest), and
 syscalls the app sandbox itself refuses (would surface as a per-syscall error or exit 159).

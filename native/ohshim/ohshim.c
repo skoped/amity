@@ -392,26 +392,41 @@ static int load_elf(const unsigned char *data, size_t size, const char *what, st
     }
     if (max_v == 0 || min_v == (uintptr_t)-1) { fprintf(stderr, "ohshim: %s: no PT_LOAD\n", what); return -1; }
     size_t span = (size_t)(max_v - min_v);
-    void *res = mmap(NULL, span, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    if (res == MAP_FAILED) { perror("ohshim: mmap reserve"); return -1; }
+    /*
+     * Map the whole span read-write (anonymous memory comes zero-filled, so .bss needs no
+     * work), copy every segment's file bytes into it, and only then tighten each segment's
+     * page protections with mprotect. Copying into a segment that was already made read-only
+     * or executable faults — that bug made 0.2.0-alpha.4's shim die with SIGSEGV (139) before
+     * it printed anything.
+     */
+    void *res = mmap(NULL, span, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (res == MAP_FAILED) { perror("ohshim: mmap guest image"); return -1; }
     uintptr_t bias = (uintptr_t)res - min_v;
 
     for (int i = 0; i < eh->e_phnum; i++) {
+        if (ph[i].p_type != PT_LOAD || ph[i].p_filesz == 0) continue;
+        if (ph[i].p_offset + ph[i].p_filesz > size) {
+            fprintf(stderr, "ohshim: %s: truncated segment %d (offset %#lx + %#lx > %zu)\n",
+                    what, i, (unsigned long)ph[i].p_offset, (unsigned long)ph[i].p_filesz, size);
+            return -1;
+        }
+        if (ph[i].p_memsz < ph[i].p_filesz) {
+            fprintf(stderr, "ohshim: %s: segment %d has filesz > memsz\n", what, i);
+            return -1;
+        }
+        memcpy((void *)(bias + ph[i].p_vaddr), data + ph[i].p_offset, ph[i].p_filesz);
+    }
+    for (int i = 0; i < eh->e_phnum; i++) {
         if (ph[i].p_type != PT_LOAD || ph[i].p_memsz == 0) continue;
-        uintptr_t vaddr = ph[i].p_vaddr;
-        uintptr_t page = vaddr & ~(GUEST_PAGE - 1);
-        size_t delta = (size_t)(vaddr - page);
+        uintptr_t page = (bias + ph[i].p_vaddr) & ~(GUEST_PAGE - 1);
+        size_t delta = (size_t)((bias + ph[i].p_vaddr) - page);
         size_t map_len = (size_t)(ph[i].p_memsz + delta + GUEST_PAGE - 1) & ~(size_t)(GUEST_PAGE - 1);
-        int prot = 0;
-        if (ph[i].p_flags & PF_R) prot |= PROT_READ;
+        int prot = PROT_READ;
         if (ph[i].p_flags & PF_W) prot |= PROT_WRITE;
         if (ph[i].p_flags & PF_X) prot |= PROT_EXEC;
-        void *m = mmap((void *)(bias + page), map_len, prot,
-                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
-        if (m == MAP_FAILED) { perror("ohshim: mmap segment"); return -1; }
-        if (ph[i].p_filesz > 0) {
-            if (ph[i].p_offset + ph[i].p_filesz > size) { fprintf(stderr, "ohshim: %s: truncated segment\n", what); return -1; }
-            memcpy((void *)(bias + vaddr), data + ph[i].p_offset, ph[i].p_filesz);
+        if (mprotect((void *)page, map_len, prot) != 0) {
+            perror("ohshim: mprotect guest segment");
+            return -1;
         }
     }
     out->base = bias;
@@ -559,6 +574,12 @@ __asm__(
 
 int main(int argc, char **argv)
 {
+    /*
+     * stdout is a pipe here, so bionic would fully buffer it and a crash would swallow every
+     * line printed so far (exactly what the first phone run showed: exit 139, no output).
+     * Unbuffered output means a crash still leaves its trail in the troubleshooting log.
+     */
+    setvbuf(stdout, NULL, _IONBF, 0);
     if (argc < 3) {
         fprintf(stderr, "usage: ohshim <guest-root> <guest-program> [args...]\n");
         return 2;
