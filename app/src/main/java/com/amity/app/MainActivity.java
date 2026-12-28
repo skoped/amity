@@ -32,6 +32,7 @@ import com.amity.app.core.AmityConfig;
 import com.amity.app.core.DeviceReport;
 import com.amity.app.core.GateCheck;
 import com.amity.app.core.ImageStore;
+import com.amity.app.core.NativeBackend;
 import com.amity.app.core.NativeGuest;
 import com.amity.app.core.Setup;
 import com.amity.app.core.TroubleshootingLog;
@@ -68,6 +69,7 @@ public class MainActivity extends Activity {
     private TextView gateOutput;
     private boolean gateRunning;
     private Button nativeButton;
+    private Button consoleButton;
     private TextView nativeStatus;
     private TextView nativeDetail;
     private TextView nativeOutput;
@@ -98,6 +100,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        Ui.init(this);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Ui.BG);
@@ -123,19 +126,19 @@ public class MainActivity extends Activity {
 
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(Ui.dp(this, 20), Ui.dp(this, 18), Ui.dp(this, 20), Ui.dp(this, 34));
+        content.setPadding(Ui.dp(this, 20), Ui.dp(this, 16), Ui.dp(this, 20), Ui.dp(this, 36));
         scroll.addView(content, new ScrollView.LayoutParams(
                 ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
 
         content.addView(buildHeader());
-        content.addView(buildSetupCard(), Ui.lpMatchTop(18, this));
-        content.addView(buildDeviceCard(), Ui.lpMatchTop(14, this));
-        content.addView(buildGateCard(), Ui.lpMatchTop(14, this));
-        content.addView(buildNativeCard(), Ui.lpMatchTop(14, this));
-        content.addView(buildVmCard(), Ui.lpMatchTop(14, this));
-        content.addView(buildRealityCard(), Ui.lpMatchTop(14, this));
-        content.addView(buildLogCard(), Ui.lpMatchTop(14, this));
-        content.addView(buildLinksCard(), Ui.lpMatchTop(14, this));
+        content.addView(buildSetupCard(), Ui.lpMatchTop(20, this));
+        content.addView(buildDeviceCard(), Ui.lpMatchTop(16, this));
+        content.addView(buildNativeCard(), Ui.lpMatchTop(16, this));
+        content.addView(buildVmCard(), Ui.lpMatchTop(16, this));
+        content.addView(buildGateCard(), Ui.lpMatchTop(16, this));
+        content.addView(buildRealityCard(), Ui.lpMatchTop(16, this));
+        content.addView(buildLogCard(), Ui.lpMatchTop(16, this));
+        content.addView(buildLinksCard(), Ui.lpMatchTop(16, this));
 
         footer = Ui.text(this,
                 "Amity " + AmityConfig.APP_VERSION + " · open source under GPL-2.0\n"
@@ -147,6 +150,7 @@ public class MainActivity extends Activity {
         content.addView(footer, Ui.lpMatch());
 
         setContentView(root);
+        Ui.animateIn(content);
         if (Build.VERSION.SDK_INT >= 30) {
             // Must come after setContentView(): the controller belongs to the window's decor
             // view, which does not exist before the content is set. Calling it earlier threw
@@ -170,32 +174,35 @@ public class MainActivity extends Activity {
         LinearLayout top = Ui.horizontal(this);
         TextView brand = Ui.eyebrow(this, "Amity  /  Open source", Ui.TEAL);
         top.addView(brand, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        TextView alpha = Ui.pill(this, "ALPHA", Ui.WARN, 0xFF2B2418, 0xFF5B4526);
+        TextView alpha = Ui.pill(this, "ALPHA", Ui.ON_ACCENT_CONTAINER, Ui.ACCENT_CONTAINER, 0);
         top.addView(alpha);
         h.addView(top);
 
-        TextView title = Ui.text(this, "OpenHarmony\non Android", 35, Ui.TEXT, true);
-        title.setLetterSpacing(-0.02f);
-        title.setLineSpacing(Ui.dp(this, -1), 0.95f);
-        h.addView(title, Ui.lpMatchTop(14, this));
+        TextView title = Ui.display(this, "OpenHarmony\non Android", Ui.TEXT);
+        h.addView(title, Ui.lpMatchTop(18, this));
 
         TextView sub = Ui.text(this,
-                "A virtual OpenHarmony phone inside an ordinary Android app. "
-                        + "The system image is pulled from GitHub and verified on your device.",
-                14.5f, Ui.MUTED, false);
-        h.addView(sub, Ui.lpMatchTop(10, this));
+                "A native shell engine running OpenHarmony programs straight from the image on your phone's CPU — "
+                        + "and a QEMU virtual machine for the full OpenHarmony desktop.",
+                15, Ui.MUTED, false);
+        h.addView(sub, Ui.lpMatchTop(12, this));
 
-        TextView badge = Ui.pill(this, "DEVELOPER PREVIEW  ·  QEMU VM / TCG  ·  NOT NATIVE", Ui.WARN,
-                0xFF2B2418, 0xFF5B4526);
-        LinearLayout badgeRow = Ui.horizontal(this);
-        badgeRow.addView(badge);
-        h.addView(badgeRow, Ui.lpMatchTop(14, this));
+        // Two separate engine chips: what is native today, and what still needs the VM.
+        LinearLayout nativeChip = Ui.horizontal(this);
+        nativeChip.addView(Ui.pill(this, "NATIVE ENGINE  ·  CONSOLE  ·  M2 GROUNDWORK",
+                Ui.ACCENT, Ui.ACCENT_SOFT, 0));
+        h.addView(nativeChip, Ui.lpMatchTop(16, this));
+
+        LinearLayout vmChip = Ui.horizontal(this);
+        vmChip.addView(Ui.pill(this, "FULL DESKTOP  ·  QEMU VM / TCG  ·  NOT NATIVE",
+                Ui.WARN, Ui.WARN_BG, Ui.WARN_BORDER));
+        h.addView(vmChip, Ui.lpMatchTop(8, this));
         return h;
     }
 
     private View buildSetupCard() {
-        LinearLayout card = Ui.card(this);
-        card.addView(Ui.eyebrow(this, "OpenHarmony 7.0  ·  arm64  ·  phone image", Ui.ACCENT));
+        LinearLayout card = Ui.hero(this);
+        card.addView(Ui.eyebrow(this, "OpenHarmony 7.0  ·  arm64  ·  phone image", Ui.ON_HERO_MUTED));
 
         LinearLayout statusRow = Ui.horizontal(this);
         statusDot = Ui.text(this, "●", 18, Ui.FAINT, true);
@@ -208,8 +215,8 @@ public class MainActivity extends Activity {
 
         LinearLayout statusText = new LinearLayout(this);
         statusText.setOrientation(LinearLayout.VERTICAL);
-        statusTitle = Ui.text(this, "Checking…", 19, Ui.TEXT, true);
-        statusDetail = Ui.text(this, "", 13.5f, Ui.MUTED, false);
+        statusTitle = Ui.headline(this, "Checking…", Ui.ON_HERO);
+        statusDetail = Ui.text(this, "", 13.5f, Ui.ON_HERO_MUTED, false);
         statusText.addView(statusTitle);
         statusText.addView(statusDetail, Ui.lpMatchTop(3, this));
         statusRow.addView(statusText, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
@@ -217,8 +224,8 @@ public class MainActivity extends Activity {
 
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setMax(1000);
-        progress.setProgressTintList(ColorStateList.valueOf(Ui.TEAL));
-        progress.setProgressBackgroundTintList(ColorStateList.valueOf(Ui.BORDER));
+        progress.setProgressTintList(ColorStateList.valueOf(Ui.ACCENT));
+        progress.setProgressBackgroundTintList(ColorStateList.valueOf(Ui.withAlpha(0xFF000000, 0x38)));
         progress.setVisibility(View.GONE);
         card.addView(progress, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, Ui.dp(this, 8)) {{
             topMargin = Ui.dp(MainActivity.this, 14);
@@ -226,7 +233,7 @@ public class MainActivity extends Activity {
 
         setupError = Ui.text(this, "", 13, Ui.ERR, false);
         setupError.setPadding(Ui.dp(this, 12), Ui.dp(this, 10), Ui.dp(this, 12), Ui.dp(this, 10));
-        setupError.setBackground(Ui.stroke(Ui.ERR_BG, 0xFF643044, this, 12));
+        setupError.setBackground(Ui.stroke(Ui.ERR_BG, Ui.ERR_BORDER, this, 18));
         setupError.setVisibility(View.GONE);
         card.addView(setupError, Ui.lpMatchTop(12, this));
 
@@ -242,8 +249,8 @@ public class MainActivity extends Activity {
         TextView note = Ui.text(this,
                 "First setup downloads 1.06 GB from GitHub and checks it against a pinned SHA-256. "
                         + "Keep at least 6 GB free. The partial download resumes if you lose connection.",
-                12, Ui.FAINT, false);
-        card.addView(note, Ui.lpMatchTop(11, this));
+                12, Ui.ON_HERO_MUTED, false);
+        card.addView(note, Ui.lpMatchTop(12, this));
         return card;
     }
 
@@ -262,7 +269,7 @@ public class MainActivity extends Activity {
 
         deviceWarnings = Ui.text(this, "", 13, Ui.WARN, false);
         deviceWarnings.setPadding(Ui.dp(this, 12), Ui.dp(this, 10), Ui.dp(this, 12), Ui.dp(this, 10));
-        deviceWarnings.setBackground(Ui.stroke(0xFF2B2418, 0xFF5B4526, this, 12));
+        deviceWarnings.setBackground(Ui.stroke(Ui.WARN_BG, Ui.WARN_BORDER, this, 18));
         deviceWarnings.setVisibility(View.GONE);
         card.addView(deviceWarnings, Ui.lpMatchTop(10, this));
         return card;
@@ -271,7 +278,7 @@ public class MainActivity extends Activity {
     private View buildGateCard() {
         LinearLayout card = Ui.card(this);
         card.addView(Ui.eyebrow(this, "Native route  ·  M0 gate probe", Ui.TEAL));
-        card.addView(Ui.text(this, "Syscall gate check", 19, Ui.TEXT, true), Ui.lpMatchTop(8, this));
+        card.addView(Ui.headline(this, "Syscall gate check", Ui.TEXT), Ui.lpMatchTop(8, this));
 
         TextView body = Ui.text(this,
                 "Tests the mechanism behind the native-execution research (the iDroid / Droidmony approach): "
@@ -298,8 +305,9 @@ public class MainActivity extends Activity {
         gateOutput.setTypeface(Typeface.MONOSPACE);
         gateOutput.setLineSpacing(Ui.dp(this, 2), 1.08f);
         gateOutput.setTextIsSelectable(true);
-        gateOutput.setPadding(Ui.dp(this, 12), Ui.dp(this, 10), Ui.dp(this, 12), Ui.dp(this, 10));
-        gateOutput.setBackground(Ui.stroke(Ui.BG_DEEP, Ui.BORDER, this, 12));
+        gateOutput.setTextColor(Ui.CODE_TEXT);
+        gateOutput.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 12));
+        gateOutput.setBackground(Ui.stroke(Ui.CODE_BG, Ui.CODE_BORDER, this, 16));
         gateOutput.setVisibility(View.GONE);
         card.addView(gateOutput, Ui.lpMatchTop(10, this));
         return card;
@@ -307,37 +315,47 @@ public class MainActivity extends Activity {
 
     private View buildNativeCard() {
         LinearLayout card = Ui.card(this);
-        card.addView(Ui.eyebrow(this, "Native route  ·  M1 prototype", Ui.TEAL));
-        card.addView(Ui.text(this, "Run one OpenHarmony program without the VM", 19, Ui.TEXT, true), Ui.lpMatchTop(8, this));
+        card.addView(Ui.eyebrow(this, "Native engine  ·  M1 test + M2 groundwork", Ui.TEAL));
+        card.addView(Ui.headline(this, "Run OpenHarmony programs\nwithout the VM", Ui.TEXT), Ui.lpMatchTop(8, this));
 
         TextView body = Ui.text(this,
-                "Runs one unmodified OpenHarmony musl program from the installed image — the system shell, "
-                        + "/system/bin/sh -c \"echo hello from OpenHarmony musl\" — directly as a child of Amity, "
-                        + "with no QEMU and no emulation. A small shim maps the guest program into memory and "
-                        + "answers its system calls through a seccomp trap, rewriting guest paths into a private folder.\n\n"
-                        + "It runs that single guest binary only. OpenHarmony's init, services, graphics and apps do "
-                        + "not run this way yet; those still boot in the virtual machine.",
+                "The native backend starts unmodified OpenHarmony programs from system.img directly on the phone's "
+                        + "CPU. A shim maps the program and musl loader into memory and answers system calls through a "
+                        + "seccomp trap; missing shared libraries are read out of the image recursively (ELF DT_NEEDED).\n\n"
+                        + "Open the console to run the shell, iptables or resize2fs and see their output. It runs one guest program per "
+                        + "invocation: OpenHarmony's init, services, desktop and apps do not run natively yet — those still "
+                        + "need the virtual machine below.",
                 13.5f, Ui.MUTED, false);
-        card.addView(body, Ui.lpMatchTop(9, this));
+        card.addView(body, Ui.lpMatchTop(10, this));
 
-        nativeButton = Ui.button(this, "Run native test", true);
+        consoleButton = Ui.button(this, "Open native console", true);
+        consoleButton.setOnClickListener(v -> {
+            try {
+                startActivity(new Intent(MainActivity.this, NativeActivity.class));
+            } catch (ActivityNotFoundException e) {
+                Toast.makeText(this, "Native console is missing from this build.", Toast.LENGTH_SHORT).show();
+            }
+        });
+        card.addView(consoleButton, Ui.lpMatchTop(16, this));
+
+        nativeButton = Ui.button(this, "Run the M1 acceptance test", false);
         nativeButton.setOnClickListener(v -> runNativeCheck());
-        card.addView(nativeButton, Ui.lpMatchTop(14, this));
+        card.addView(nativeButton, Ui.lpMatchTop(9, this));
 
         nativeStatus = Ui.text(this, "", 15, Ui.TEXT, true);
         nativeStatus.setVisibility(View.GONE);
-        card.addView(nativeStatus, Ui.lpMatchTop(12, this));
+        card.addView(nativeStatus, Ui.lpMatchTop(14, this));
 
         nativeDetail = Ui.text(this, "", 12.5f, Ui.MUTED, false);
         nativeDetail.setVisibility(View.GONE);
         card.addView(nativeDetail, Ui.lpMatchTop(4, this));
 
-        nativeOutput = Ui.text(this, "", 11.5f, Ui.MUTED, false);
+        nativeOutput = Ui.text(this, "", 11.5f, Ui.CODE_TEXT, false);
         nativeOutput.setTypeface(Typeface.MONOSPACE);
         nativeOutput.setLineSpacing(Ui.dp(this, 2), 1.08f);
         nativeOutput.setTextIsSelectable(true);
-        nativeOutput.setPadding(Ui.dp(this, 12), Ui.dp(this, 10), Ui.dp(this, 12), Ui.dp(this, 10));
-        nativeOutput.setBackground(Ui.stroke(Ui.BG_DEEP, Ui.BORDER, this, 12));
+        nativeOutput.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 12));
+        nativeOutput.setBackground(Ui.stroke(Ui.CODE_BG, Ui.CODE_BORDER, this, 16));
         nativeOutput.setVisibility(View.GONE);
         card.addView(nativeOutput, Ui.lpMatchTop(10, this));
         return card;
@@ -345,8 +363,8 @@ public class MainActivity extends Activity {
 
     private View buildVmCard() {
         LinearLayout card = Ui.card(this);
-        card.addView(Ui.eyebrow(this, "Virtual machine", Ui.ACCENT));
-        card.addView(Ui.text(this, "Resources", 19, Ui.TEXT, true), Ui.lpMatchTop(8, this));
+        card.addView(Ui.eyebrow(this, "Fallback engine  ·  Virtual machine  ·  QEMU / TCG", Ui.ACCENT));
+        card.addView(Ui.headline(this, "Desktop VM resources", Ui.TEXT), Ui.lpMatchTop(8, this));
 
         memoryButton = Ui.button(this, "Memory", false);
         memoryButton.setOnClickListener(v -> cycleMemory());
@@ -382,17 +400,17 @@ public class MainActivity extends Activity {
         LinearLayout card = Ui.card(this);
         card.addView(Ui.eyebrow(this, "What this is — and isn't", Ui.WARN));
         TextView body = Ui.text(this,
-                "• OpenHarmony boots inside a QEMU virtual machine using TCG software emulation. "
-                        + "It does not run on your phone's kernel or hardware directly.\n\n"
-                        + "• No root, flashing or Android changes. The image lives in Amity's private storage.\n\n"
-                        + "• TCG is slow: expect a long first boot and a laggy desktop. The phone's GPU cannot help: "
-                        + "the bundled QEMU engine has no OpenGL/virgl backend, so the Adreno GPU is never used by the "
-                        + "VM and there is no GPU switch to turn on. Audio, camera, sensors and Wi-Fi bridging are not "
-                        + "implemented in this alpha.\n\n"
-                        + "• Native execution is at milestone M1: the gate check only tests the syscall-shim mechanism "
-                        + "(the iDroid / Droidmony approach), and the native test runs one OpenHarmony binary "
-                        + "(the shell printing a line) inside Amity's own sandbox. It does not run OpenHarmony's "
-                        + "services or desktop natively, and it does not replace the VM.",
+                "• Two engines live in this app. The native engine runs single OpenHarmony programs directly on "
+                        + "the phone's CPU inside Amity's sandbox (no QEMU, no emulation): the shell, and image binaries such "
+                        + "as iptables or resize2fs once their libraries are extracted. The VM engine boots the whole OpenHarmony desktop "
+                        + "inside QEMU with TCG software emulation.\n\n"
+                        + "• Native is at M2 groundwork, not M4: there is no native OpenHarmony boot. init, system services, "
+                        + "graphics, apps and starting a guest program from another guest program still need the VM or "
+                        + "future work (docs/NATIVE-RUNTIME.md).\n\n"
+                        + "• No root, flashing or Android changes. The image and guest root live in Amity's private storage.\n\n"
+                        + "• The VM is slow, and the phone's GPU cannot help: the bundled QEMU has no OpenGL/virgl backend, "
+                        + "so the Adreno GPU is never used by the VM and there is no GPU switch. Audio, camera, sensors and "
+                        + "Wi-Fi bridging are not implemented in this alpha.",
                 13.5f, Ui.MUTED, false);
         card.addView(body, Ui.lpMatchTop(9, this));
         return card;
@@ -401,7 +419,7 @@ public class MainActivity extends Activity {
     private View buildLogCard() {
         LinearLayout card = Ui.card(this);
         card.addView(Ui.eyebrow(this, "Troubleshooting", Ui.ACCENT));
-        card.addView(Ui.text(this, "Save a log for a bug report", 19, Ui.TEXT, true), Ui.lpMatchTop(8, this));
+        card.addView(Ui.headline(this, "Save a log for a bug report", Ui.TEXT), Ui.lpMatchTop(8, this));
 
         TextView body = Ui.text(this,
                 "Collects the app version, device details, the last gate check and native test (verdict, exit "

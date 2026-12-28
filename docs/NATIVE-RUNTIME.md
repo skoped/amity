@@ -199,8 +199,8 @@ Each milestone is useful without the next, and each is testable on a phone.
 | # | Milestone | What it proves |
 | --- | --- | --- |
 | **M0** | `ohgate` probe: guest code executes `svc` from its own range, the seccomp filter traps it, the `SIGSYS` handler re-issues the call outside the filter and returns the result; a non-trapped syscall still passes straight through | Android's sandbox permits the iDroid mechanism on the phone (it is iDroid's `spikes/p0probe.c` step) — **confirmed on a physical arm64 phone with 0.2.0-alpha.3 (user report, 28 Dec 2026): gate installed, 4 traps forwarded, `ohgate: ALL OK`, exit code 0** |
-| **M1** | Guest root materialised in app storage; one unmodified musl binary from the image runs ("hello, musl binary") | The ELF loader, path rewrite and `fork`/`exec` model work — **`ohshim` written and cross-compiled; since 0.2.0-alpha.4 the home screen's "Run native test" runs `/system/bin/sh -c "echo hello from OpenHarmony musl"` through it. First phone run (alpha.4, user's arm64 phone): guest root materialised, then `ohshim` died with SIGSEGV (exit 139, no output) because `load_elf` copied segments into already-protected mappings and stdout was fully buffered. Alpha.5 maps the image RW, copies, then `mprotect`s per segment, and unbuffers stdout. Fixed and rebuilt; awaiting the next phone result** |
-| **M2** | `init` runs far enough to log; parameter service answers | The virtualisation of `mount`/`mknod`/`setuid` is good enough for the real PID 1 |
+| **M1** | Guest root materialised in app storage; one unmodified musl binary from the image runs ("hello, musl binary") | The ELF loader, path rewrite and `fork`/`exec` model work — **`ohshim` written and cross-compiled; since 0.2.0-alpha.4 the home screen's "Run native test" runs `/system/bin/sh -c "echo hello from OpenHarmony musl"` through it. First phone run (alpha.4, user's arm64 phone): guest root materialised, then `ohshim` died with SIGSEGV (exit 139, no output) because `load_elf` copied segments into already-protected mappings and stdout was fully buffered. Alpha.5 maps the image RW, copies, then `mprotect`s per segment, and unbuffers stdout. Fixed and rebuilt; still awaiting the next phone result (alpha.5/6/7 include the fix)** |
+| **M2** | `init` runs far enough to log; parameter service answers | The virtualisation of `mount`/`mknod`/`setuid` is good enough for the real PID 1. **Not reached.** Alpha.7 lays the groundwork only: a native console runs other image binaries (iptables, resize2fs) by extracting their complete DT_NEEDED chain, and the `NativeBackend` facade replaces the single hard-coded sh test. `init` itself has not been attempted |
 | **M3** | `samgr`, `foundation`, `render_service` start; the first frame reaches the app's Surface (CPU copy); touch arrives through the synthetic input device | The OH system services tolerate the shim; display and input links exist |
 | **M4** | Launcher visible, touch works, an ArkUI app starts through `appspawn` | The system is usable at software-rendering speed |
 | **M5** | `libvk_amity.so` ICD + `vk-host`: `render_service` composes on the phone's GPU | The "Metal → Vulkan" equivalent is done, with Vulkan on both sides |
@@ -252,6 +252,31 @@ Each milestone is useful without the next, and each is testable on a phone.
 - Since **0.2.0-alpha.4** the home screen has a *Native route · M1 prototype* card
   (**Run native test**) and a *Troubleshooting* card (**Save log file…**) that exports the last
   gate and native results, device details and QEMU log tail to a user-chosen file.
+- Since **0.2.0-alpha.7** the native route has an engine facade and a console:
+  - `ElfNeeded.java` — pure-Java ELF64 parser for `PT_INTERP`, `DT_NEEDED` and `DT_SONAME`.
+  - `NativeGuest.materialise(image, root, stamp, programs…)` now resolves symlinks inside the
+    image, copies each requested `/system/bin` program and walks its `DT_NEEDED` chain
+    recursively, copying every missing library out of `system/lib64` or `system/lib`. The
+    stamp file (`v2:<image>`) records which programs are ready, so the root grows incrementally.
+    `NativeGuest.exec(...)` runs any primary program with arguments and a timeout.
+  - `NativeBackend.java` — the backend API used by the UI: presets, `parse` for typed commands
+    (`CommandLine.java` handles quotes), `execute`/`run` and an `Outcome` with exit status,
+    timeout and an honest note. Only programs under `/system/bin/` are accepted.
+  - `NativeActivity.java` — the **native console**: shell hello, shell builtins,
+    `iptables --version` and `resize2fs -V` presets plus a custom command box. Each run starts
+    one guest program in the app sandbox (no QEMU) and shows its output.
+  - Checked against the real pinned `system.img` on a desktop JVM (28 Dec 2026):
+    `resize2fs` materialised in ~50 ms with `libext2fs.z.so`, `libext2_com_err.z.so`,
+    `libext2_e2p.z.so` and `libc.so` extracted; `iptables` (only `libc.so`) materialised in
+    ~8 ms. A scan of `/system/bin` found 20 PIE binaries whose dependencies are all present
+    in `system.img` (including `sh`, `iptables`, `resize2fs`, `checkpolicy`, `secilc`,
+    `fsck.ntfs`, `mount.ntfs`, `cupsd`). `toybox` is **not** one of them in this image: it
+    needs `libcrypto_openssl.z.so` and `libselinux.z.so`, which are not in `system.img`
+    (nor in `vendor.img`'s `lib64`), so it is deliberately not offered in the console.
+  - Limits that remain: one program per shim invocation. A guest `execve` of another guest
+    program still fails (the host kernel cannot execute the guest ELF); a guest that calls
+    `clone`/`vfork` to fork has no re-entry into the guest; threads are forwarded naively.
+    That is the M2 fork/exec work and it is not done.
 
 What is **not** verified: M0 is confirmed on hardware (see above). **M1 has been run once on a
 phone and did not pass yet.** On 0.2.0-alpha.4 (user's arm64 phone, 28 December 2026) the
@@ -272,7 +297,60 @@ known gaps to expect in the next hardware run: the OHOS musl loader's namespace 
 decide permissions from `/proc/self/cmdline` or `/proc/self/maps`, which still show the host
 side), guest threads (`clone` is forwarded naively and would not return into the guest), and
 syscalls the app sandbox itself refuses (would surface as a per-syscall error or exit 159).
-M2–M6 (init, system services, display, launcher) are future work.
+M2–M6 (init, system services, display, launcher) are future work. None of the alpha.7 native
+console commands has been executed on an arm64 phone in this workspace; the extraction step is
+verified on the JVM, the execution step still needs the phone.
+
+### 6.1 Further research (28 December 2026): how other projects run Linux userlands natively
+
+iDroid is the most complete example, but several 2026 projects solve the same problem —
+ordinary Linux binaries under Android's app sandbox — with less machinery. They matter because
+OpenHarmony's userland is Linux-like, while iDroid's XNU/Mach emulation is not needed.
+
+- **iDroid (`ikernel`, GPL-3.0)** — the reference design. Every guest syscall is trapped by a
+  seccomp filter keyed on the instruction pointer and handled in user space; each guest process
+  is a real host child created with `fork`; shared kernel state (ports, messages, IOSurfaces)
+  lives in one `memfd` arena; `PR_SET_NO_NEW_PRIVS` and `TSYNC` are set; the host's own
+  seccomp/SELinux rules and phantom-process killer still apply. Hardware is *described, not
+  emulated*: the IOKit registry is generated from the device tree. Its diagnostics are worth
+  copying: a rejected host syscall is logged as `the host's seccomp filter rejects system call
+  <nr>` and exits 126, and `--log trap,missing,load,vm,path` selects log categories.
+  iDroid's GPU path is not a GPU driver inside the guest: the guest Metal driver is replaced
+  by a Vulkan-backed shim (`reims-vgpu` / `metal2vulkan` → `gpu-host` → Android
+  `AHardwareBuffer`), which is the model for Amity's planned `libvk_amity` ICD (M5).
+- **yndronix (zokrezyl/yndronix)** — a musl/nixpkgs userland with no tracer. Its loader lives in
+  `nativeLibraryDir` and `mmap`s binaries from app storage, because Android 10+ forbids
+  `execve` of files in app data directories; it interposes libc functions with an
+  `LD_PRELOAD` shim (`ynss` / `sigsyscatch`) instead of a seccomp SIGSYS handler. Lesson
+  for Amity: packaging `ohshim` in `lib/arm64-v8a` is the right call, and patching at the
+  libc boundary is an alternative to trapping every syscall.
+- **Husk (xishanp/husk)** — glibc loader in the app's native library directory; rewrites GOT
+  entries at load time to redirect paths (a "path shim"), handles nested `execve` inside the
+  loader, and reports GPU support via Turnip/PanVK tested on Adreno 825. Lesson: per-library
+  loaders avoid trapping every syscall, but need GOT/relocation rewriting and are glibc-specific.
+- **tryparch** — keeps a supervisor using `SECCOMP_RET_USER_NOTIF` to remap paths, rewrites
+  `PT_INTERP`/shebangs and wraps `execve` with an `LD_PRELOAD` helper. Lesson:
+  `SECCOMP_RET_USER_NOTIF` (a user-space broker instead of a signal handler) is an option if
+  the SIGSYS handler becomes a bottleneck, but it caps throughput more than in-process handling.
+- **burrow** — SIGSYS/seccomp trap plus a rootfs-emulation handler, "proot without ptrace":
+  closest in spirit to `ohshim`.
+
+What changes for Amity's plan:
+
+1. **No need to copy iDroid's Mach layer.** OpenHarmony already uses Linux syscalls and musl;
+   the native work is path/identity virtualization, fork/exec, `/proc` synthesis and device
+   bridges, not a new kernel ABI.
+2. **The gap between M1 and M2 is process creation, not loading.** `ohshim` can already load
+   the shell and (with alpha.7) real image binaries with their library chain. The next real
+   milestone is making guest `fork`/`execve` start a new `ohshim` instance and making the
+   child return through the guest entry rather than the host kernel's ELF loader. yndronix/Husk
+   and iDroid all show the same requirement; none of them gets a full desktop from merely
+   loading binaries.
+3. **Diagnostics should name the rejected syscall.** iDroid logs host rejections explicitly;
+   Amity's `ohshim` currently returns the errno silently unless verbose path logging is on.
+   Adding a "host rejected syscall N" line to `OHSHIM_VERBOSE` output is a cheap next step.
+4. **GPU comes last and is a userspace Vulkan bridge** (M5), consistent with both iDroid and
+   Husk; it is not part of the QEMU backend.
 
 ## 7. Sources
 
@@ -291,3 +369,7 @@ M2–M6 (init, system services, display, launcher) are future work.
   <https://www.usenix.org/conference/osdi24/presentation/chen-haibo>.
 - Oniro's OpenHarmony port (HDI/HAL adaptation for phones):
   <https://github.com/eclipse-oniro4openharmony/device_board_oniro>.
+- Native Linux-userland-on-Android projects read 28 Dec 2026:
+  [zokrezyl/yndronix](https://github.com/zokrezyl/yndronix),
+  [xishanp/husk](https://github.com/xishanp/husk), and the project READMEs of tryparch and
+  burrow (seccomp `USER_NOTIF` / SIGSYS rootfs shims).

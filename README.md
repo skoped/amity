@@ -1,8 +1,8 @@
 # Amity
 
-**OpenHarmony on Android — inside a QEMU virtual machine.** A developer preview that pulls a
-pinned OpenHarmony release from GitHub, verifies it on the device, and boots it with a bundled
-QEMU engine.
+**OpenHarmony programs on Android, natively or in a QEMU virtual machine.** A developer preview
+that pulls a pinned OpenHarmony release from GitHub, verifies it on the device, runs individual
+programs through a native engine, and boots the full desktop with a bundled QEMU engine.
 
 > [!IMPORTANT]
 > **This is a QEMU VM running with TCG software emulation. It is NOT native execution.**
@@ -10,10 +10,31 @@ QEMU engine.
 > generic `virt` ARM64 machine and OpenHarmony boots inside it. No root, no flashing, no
 > changes to Android.
 
-**Status:** `0.2.0-alpha.6` — early developer preview. The virtual machine is still the working
-engine (QEMU/TCG, not native).
+**Status:** `0.2.0-alpha.7` — early developer preview. **Two engines.** The **native engine**
+runs individual OpenHarmony programs (the shell, iptables, resize2fs) directly on the phone's
+CPU, with no QEMU. The **virtual machine** is still the only engine that boots the OpenHarmony
+desktop, and it is QEMU/TCG — not native. Native OpenHarmony boot has not been achieved.
 
-`0.2.0-alpha.6` is a **VM speed** release. On a physical arm64 phone the VM runs but is very
+`0.2.0-alpha.7` is a **native backend + Material 3 Expressive UI** release:
+
+- **Native backend (M2 groundwork):** a new `NativeBackend` drives the native engine. It reads
+  each program's ELF `DT_NEEDED` chain out of `system.img`, copies the program and every
+  shared library it needs into the private guest root, then runs it through `ohshim`.
+- **Native console:** a new screen (`NativeActivity`) runs the shell (its builtins),
+  `iptables --version` and `resize2fs -V`, or a typed `/system/bin` program, one guest
+  program per run, with output shown in the app. **This is not OpenHarmony booting**: init,
+  system services, graphics and apps still need the VM; a guest program cannot yet start a
+  second guest program (`execve` emulation is future M2 work). `toybox` is not offered
+  because this image lacks the crypto/SELinux libraries it needs.
+- **Material 3 Expressive redesign (no AndroidX):** the custom UI toolkit now uses dynamic
+  wallpaper colour on Android 12+, tonal surfaces, a shape scale (36 dp heroes, 28 dp cards,
+  pill buttons), emphasised display/headline type, springy press and staggered entrance motion.
+  See [docs/EXPRESSIVE-UI.md](docs/EXPRESSIVE-UI.md).
+- **Research notes:** what iDroid and newer native-userland projects (yndronix, Husk,
+  tryparch, burrow) do, and what Amity's next M2 step is, are recorded in
+  [docs/NATIVE-RUNTIME.md](docs/NATIVE-RUNTIME.md) §6.1.
+
+`0.2.0-alpha.6` was a **VM speed** release. On a physical arm64 phone the VM runs but is very
 laggy (user report, 28 December 2026), and the phone's GPU cannot change that: the bundled QEMU
 11.1.3 engine is built **without OpenGL or virglrenderer** (it links only `libc`, `libm`, `libdl`,
 and answers `OpenGL support was not enabled in this build of QEMU`), so there is no GPU option
@@ -82,11 +103,16 @@ its output is unbuffered, so any future failure leaves its `ohshim:` trace in th
   probe traps syscalls made from its guest code section with `SECCOMP_RET_TRAP`, re-issues them
   from the `SIGSYS` handler and compares a guest `getpid` with the host's. This tests the
   mechanism only; it does not run OpenHarmony natively.
-- **Runs one OpenHarmony binary without the VM (M1 prototype):** **Run native test** starts
-  `libohshim.so`, which maps `/system/bin/sh` and its musl loader from the installed image and
-  forwards the shell's syscalls through the same trap-and-reissue mechanism. It prints
-  `hello from OpenHarmony musl`. One guest binary only — no OpenHarmony services, no desktop;
-  the VM is still how OpenHarmony boots.
+- **Runs OpenHarmony programs without the VM (native engine, M1 test + M2 groundwork):**
+  **Open native console** runs one guest program at a time through `libohshim.so`: the shell
+  (`/system/bin/sh -c "echo hello from OpenHarmony musl"`), its builtins, `iptables --version`,
+  `resize2fs -V`, or a typed `/system/bin` program. The backend extracts the program's
+  `DT_NEEDED` library chain from `system.img` first. **Run the M1 acceptance test** is the
+  original one-line hello check. One guest program per run — no OpenHarmony services, no
+  desktop; the VM is still how OpenHarmony boots.
+- **Material 3 Expressive UI:** dynamic colour from the wallpaper on Android 12+, tonal
+  surfaces, large rounded shapes, pill buttons, emphasised type and spring motion — built from
+  platform views only, no AndroidX or Compose. See [docs/EXPRESSIVE-UI.md](docs/EXPRESSIVE-UI.md).
 - **Saves a troubleshooting log:** **Save log file…** collects app version, device details, the
   last gate/native results and the QEMU log tail into a text file you choose where to save.
 - **Tells the truth:** the UI labels the VM as `QEMU VM / TCG · NOT NATIVE` and explains what
@@ -100,7 +126,7 @@ its output is unbuffered, so any future failure leaves its `ohshim:` trace in th
 | QEMU engine | [Qemu_Android](https://github.com/OakHerculesTurkey/Qemu_Android) `v0.2.1` | Fetched at **build** time by `scripts/fetch-engine.sh`, bundled in the APK | `qemu-system-aarch64` 11.1.3 for Android arm64, shipped as `lib/arm64-v8a/libqemu-system-aarch64.so` |
 | QEMU keymaps | Same release | Bundled in the APK | 34 keymap tables, extracted to app storage on first run |
 | ohgate probe | This repository (`native/ohgate/ohgate.c`, GPL-2.0) | Built at **build** time by `native/build-ohgate.sh`, packaged in the APK | Static arm64 test program for the M0 gate check, shipped as `lib/arm64-v8a/libohgate.so` and run only when you tap **Run gate check** (not OpenHarmony) |
-| ohshim | This repository (`native/ohshim/ohshim.c`, GPL-2.0) | Built at **build** time by `native/build-ohshim.sh`, packaged in the APK | Static arm64 M1 prototype, shipped as `lib/arm64-v8a/libohshim.so`. Run only when you tap **Run native test**: it maps the guest shell from the installed `system.img` and forwards its syscalls (not OpenHarmony's services) |
+| ohshim | This repository (`native/ohshim/ohshim.c`, GPL-2.0) | Built at **build** time by `native/build-ohshim.sh`, packaged in the APK | Static arm64 native engine, shipped as `lib/arm64-v8a/libohshim.so`. Run by the **native console** and **Run the M1 acceptance test**: it maps one guest program and its musl loader from the installed `system.img` and forwards its syscalls (not OpenHarmony's services) |
 | OpenHarmony image | [harmony-contrib/ohos-qemu](https://github.com/harmony-contrib/ohos-qemu) `v20261213`, `openharmony-qemu-arm64-arm64_virt-phone.tar.gz` | Downloaded on the **device** from GitHub when you tap setup | OpenHarmony 7.0 (Release baseline) arm64 phone image: kernel, ramdisk, updater, system, vendor, sys_prod, chip_prod, userdata |
 
 QEMU is a real, executed Linux binary; the guest CPU is emulated by QEMU's TCG interpreter.
@@ -109,8 +135,9 @@ QEMU is a real, executed Linux binary; the guest CPU is emulated by QEMU's TCG i
 
 | Check | Result |
 | --- | --- |
-| JVM unit tests (`./gradlew testDebugUnitTest`) | **47 / 47 pass** — downloader resume, retry, HTTP 416 recovery, checksum parsing; tar extraction safety (traversal, escaping symlinks, long names, hard links); QEMU argv, drive order, kernel cmdline; RFB 3.3/3.8 client sessions; modifier-key state; gate-check verdicts (ALL OK line, refused, killed by SIGSYS, missing probe, output cap); native-test verdicts (hello line, refused, SIGSYS, missing shim/guest root); troubleshooting-log layout |
+| JVM unit tests (`./gradlew testDebugUnitTest`) | **54 / 54 pass** — ELF64 dependency parsing, native-console command parsing, native backend presets; downloader resume, retry, HTTP 416 recovery, checksum parsing; tar extraction safety (traversal, escaping symlinks, long names, hard links); QEMU argv, drive order, kernel cmdline; RFB 3.3/3.8 client sessions; modifier-key state; gate-check verdicts (ALL OK line, refused, killed by SIGSYS, missing probe, output cap); native-test verdicts (hello line, refused, SIGSYS, missing shim/guest root); troubleshooting-log layout |
 | Debug and release APK build | **Pass**; release APK is signed with the Android debug key (see below) |
+| Native library extraction (alpha.7) | Verified on the desktop JVM against the real pinned `system.img`: `resize2fs` materialised with `libext2fs.z.so`, `libext2_com_err.z.so`, `libext2_e2p.z.so` and `libc.so`; `iptables` with `libc.so`; a scan found 20 runnable `/system/bin` binaries. Execution of the new console presets still has to be confirmed on the phone |
 | APK content | Verified: probe (`lib/arm64-v8a/libohgate.so`), shim (`lib/arm64-v8a/libohshim.so`) and engine binary present, 34 keymaps, `extractNativeLibs=true`, arm64-v8a only, expected permissions and foreground-service types |
 | App launch and home screen | **Pass** — on an Android 15 (API 35) x86_64 emulator with ARM translation (that run is how the startup crash in `0.1.0-alpha.1` / `0.2.0-alpha.1` was found and confirmed fixed), and on a physical arm64 phone running `0.2.0-alpha.2` (user report, 28 Dec 2026) |
 | Gate check result | **Pass on a physical arm64 phone** (user report, 28 Dec 2026): with `0.2.0-alpha.3` the probe installed its `SECCOMP_RET_TRAP` gate inside Amity's app sandbox without root, trapped and forwarded guest write/getpid/getuid/unused, guest getpid equalled host getpid, host getpid was untrapped, the unknown syscall returned `-ENOSYS`, and the card reported *Gate works inside Amity's sandbox* (exit code 0, `ohgate: ALL OK`, 4 traps). `0.2.0-alpha.2` had shown the same passing checks but misreported them as failed because its total expected 5 traps. On the x86_64 emulator the arm64 probe is executed through ARM translation and dies inside the translator (exit 139, no output), which says nothing about a real phone |
@@ -134,7 +161,7 @@ screen) is the most useful contribution right now. See [Feedback](#feedback).
 
 ## Install and first run
 
-1. Download the latest `amity-0.2.0-alpha.6.apk` from the [Releases](../../releases) page and install it
+1. Download the latest `amity-0.2.0-alpha.7.apk` from the [Releases](../../releases) page and install it
    (you will need to allow installing unknown apps for your browser/file manager).
 2. Open Amity. The home screen shows what your device can do and any warnings. Optional: tap
    **Run gate check** in the *Syscall gate check* card. It takes a moment and reports either
@@ -149,10 +176,11 @@ screen) is the most useful contribution right now. See [Feedback](#feedback).
    to reach its first screen under TCG.
 5. If something goes wrong, the VM screen shows the QEMU log tail and offers **Retry** / **Start**
    / **Stop**.
-6. Optional, native route prototype: once the image is installed, tap **Run native test** in the
-   *Native route · M1 prototype* card. It runs the OpenHarmony shell from the image without the
-   VM and reports whether it printed `hello from OpenHarmony musl`. This runs one guest binary
-   only; it does not start OpenHarmony.
+6. Optional, native engine: once the image is installed, tap **Open native console** in the
+   *Native engine* card. Try **Shell hello**, **iptables: version** or **resize2fs: version**,
+   or type a `/system/bin` program. Each run starts one guest program without QEMU and shows
+   its output; it does not boot OpenHarmony. **Run the M1 acceptance test** in the same card is
+   the original hello-line check.
 7. If you want to report a problem, tap **Save log file…** in the *Troubleshooting* card and
    attach the saved text file to an issue. It contains the app version, device details, the last
    gate check and native test, and the QEMU log tail.

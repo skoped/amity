@@ -114,6 +114,7 @@ public class VmActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        Ui.init(this);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (Build.VERSION.SDK_INT >= 30) {
             getWindow().setDecorFitsSystemWindows(false);
@@ -201,7 +202,7 @@ public class VmActivity extends Activity {
     private void buildTopBar(FrameLayout root) {
         topContainer = new LinearLayout(this);
         topContainer.setOrientation(LinearLayout.VERTICAL);
-        topContainer.setBackgroundColor(0xCC0B1020);
+        topContainer.setBackgroundColor(Ui.withAlpha(Ui.BG, 0xE6));
 
         topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
@@ -291,9 +292,10 @@ public class VmActivity extends Activity {
         t.setPadding(Ui.dp(this, 11), Ui.dp(this, 8), Ui.dp(this, 11), Ui.dp(this, 8));
         t.setMinWidth(Ui.dp(this, 40));
         t.setMinHeight(Ui.dp(this, 38));
-        t.setBackground(Ui.stroke(0xCC121A2E, Ui.BORDER, this, 10));
+        t.setBackground(Ui.stroke(Ui.withAlpha(Ui.SURFACE_2, 0xE6), Ui.BORDER, this, 14));
         t.setClickable(true);
         t.setFocusable(true);
+        Ui.pressable(t);
         if (modifier >= 0) {
             modButtons[modifier] = t;
             t.setOnClickListener(v -> {
@@ -325,8 +327,8 @@ public class VmActivity extends Activity {
             boolean on = state != Modifiers.OFF;
             boolean locked = state == Modifiers.LOCKED;
             t.setTextColor(on ? Ui.TEAL : Ui.TEXT);
-            t.setBackground(Ui.stroke(locked ? 0xFF123A3A : (on ? 0xFF11282E : 0xCC121A2E),
-                    on ? Ui.TEAL : Ui.BORDER, this, 10));
+            t.setBackground(Ui.stroke(locked ? Ui.withAlpha(Ui.TEAL, 0x3D) : (on ? Ui.withAlpha(Ui.TEAL, 0x26)
+                            : Ui.withAlpha(Ui.SURFACE_2, 0xE6)), on ? Ui.TEAL : Ui.BORDER, this, 14));
         }
     }
 
@@ -341,11 +343,12 @@ public class VmActivity extends Activity {
         TextView t = Ui.text(this, label, 13, danger ? Ui.ERR : Ui.TEXT, true);
         t.setGravity(Gravity.CENTER);
         t.setPadding(Ui.dp(this, 10), Ui.dp(this, 9), Ui.dp(this, 10), Ui.dp(this, 9));
-        t.setBackground(Ui.stroke(danger ? 0xFF3A1D28 : Ui.SURFACE_2,
-                danger ? 0xFF643044 : Ui.BORDER, this, 12));
+        t.setBackground(Ui.stroke(danger ? Ui.ERR_BG : Ui.SURFACE_2,
+                danger ? Ui.ERR_BORDER : Ui.BORDER, this, 100));
         t.setMinHeight(Ui.dp(this, 40));
         t.setClickable(true);
         t.setFocusable(true);
+        Ui.pressable(t);
         return t;
     }
 
@@ -353,7 +356,8 @@ public class VmActivity extends Activity {
         handleButton = Ui.text(this, "Controls", 12, Ui.TEXT, true);
         handleButton.setGravity(Gravity.CENTER);
         handleButton.setPadding(Ui.dp(this, 12), Ui.dp(this, 8), Ui.dp(this, 12), Ui.dp(this, 8));
-        handleButton.setBackground(Ui.stroke(0xCC121A2E, Ui.BORDER, this, 100));
+        handleButton.setBackground(Ui.stroke(Ui.withAlpha(Ui.SURFACE_2, 0xF2), Ui.BORDER, this, 100));
+        Ui.pressable(handleButton);
         handleButton.setOnClickListener(v -> {
             controlsShown = true;
             applyControlVisibility();
@@ -371,16 +375,16 @@ public class VmActivity extends Activity {
         panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(Ui.dp(this, 18), Ui.dp(this, 16), Ui.dp(this, 18), Ui.dp(this, 16));
-        panel.setBackground(Ui.stroke(0xF20B1020, Ui.BORDER, this, 20));
+        panel.setBackground(Ui.stroke(Ui.withAlpha(Ui.BG, 0xF5), Ui.BORDER, this, 28));
 
         LinearLayout titleRow = Ui.horizontal(this);
         spinner = new ProgressBar(this);
         LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(Ui.dp(this, 26), Ui.dp(this, 26));
         spLp.rightMargin = Ui.dp(this, 12);
         titleRow.addView(spinner, spLp);
-        spinner.setIndeterminateTintList(ColorStateList.valueOf(Ui.TEAL));
+        spinner.setIndeterminateTintList(ColorStateList.valueOf(Ui.ACCENT));
 
-        panelTitle = Ui.text(this, "", 19, Ui.TEXT, true);
+        panelTitle = Ui.headline(this, "", Ui.TEXT);
         titleRow.addView(panelTitle, new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         panel.addView(titleRow, Ui.lpMatch());
@@ -389,11 +393,11 @@ public class VmActivity extends Activity {
         panel.addView(panelDetail, Ui.lpMatchTop(10, this));
 
         logScroll = new ScrollView(this);
-        logScroll.setBackground(Ui.stroke(0xFF070B16, 0xFF1C2740, this, 12));
+        logScroll.setBackground(Ui.stroke(Ui.CODE_BG, Ui.CODE_BORDER, this, 16));
         logScroll.setVerticalScrollBarEnabled(true);
         logView = new TextView(this);
         logView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        logView.setTextColor(0xFFB8C6E6);
+        logView.setTextColor(Ui.CODE_TEXT);
         logView.setTypeface(Typeface.MONOSPACE);
         logView.setLineSpacing(Ui.dp(this, 1.5f), 1.1f);
         logView.setPadding(Ui.dp(this, 10), Ui.dp(this, 8), Ui.dp(this, 10), Ui.dp(this, 8));

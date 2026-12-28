@@ -14,8 +14,8 @@ android {
         applicationId = "com.amity.app"
         minSdk = 28
         targetSdk = 36
-        versionCode = 7
-        versionName = "0.2.0-alpha.6"
+        versionCode = 8
+        versionName = "0.2.0-alpha.7"
         ndk {
             abiFilters += "arm64-v8a"
         }

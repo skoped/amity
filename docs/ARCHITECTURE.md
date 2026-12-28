@@ -1,7 +1,9 @@
 # Amity architecture
 
 Amity is deliberately small: plain Java (no AndroidX), two foreground services, one display
-activity, and a few pure-Java helpers in `core/` that are unit-tested on the host JVM.
+activity, a native console activity, and pure-Java helpers in `core/` that are unit-tested on
+the host JVM. It has two engines: the **native engine** (individual OpenHarmony programs via
+`ohshim`) and the **VM engine** (the full OpenHarmony desktop via QEMU/TCG).
 
 ## Design principles
 
@@ -22,7 +24,11 @@ activity, and a few pure-Java helpers in `core/` that are unit-tested on the hos
 
 | Component | Responsibility |
 | --- | --- |
-| `MainActivity` | Home screen. Polls `Setup` and `Vm` snapshots, shows device report (ABI, RAM, storage, page size, phantom-process setting, TCG warning), VM memory/resolution pickers, setup/start/reinstall buttons, upstream links. |
+| `MainActivity` | Home screen, restyled with the Material 3 Expressive toolkit (`ui/Ui.java`). Polls `Setup` and `Vm` snapshots, shows the hero setup card, device report, native engine card (console + M1 test), VM resource pickers, gate check, reality card, log export and links. |
+| `NativeActivity` | Native console (M2 groundwork): runs one guest program per invocation through `NativeBackend` and shows its output. |
+| `core/NativeBackend` | Native engine facade: presets, command parsing (`CommandLine`), execution, honest outcomes. Accepts only `/system/bin` programs. |
+| `core/NativeGuest` | Materialises the guest root from `system.img` incrementally (shell + musl loader, then per-program `DT_NEEDED` chains via `ElfNeeded`), and runs the shim (M1 test and generic `exec`). |
+| `core/ElfNeeded` | Pure-Java ELF64 reader for `PT_INTERP`, `DT_NEEDED`, `DT_SONAME`. |
 | `SetupService` | Foreground service of type `dataSync`. Runs the setup pipeline on a worker thread and posts progress to the notification and to `Setup`. |
 | `VmService` | Foreground service of type `specialUse` (subtype: runs a local VM for development and testing). Starts QEMU, holds a partial wake lock, pumps its output into `Vm`'s bounded log tail, handles stop requests. |
 | `VmActivity` | VM screen. Opens the VNC Unix socket, runs `RfbClient` on a connection thread, forwards input, renders panels (connecting, stopping, error, stopped) with the QEMU log tail. |
@@ -33,6 +39,7 @@ activity, and a few pure-Java helpers in `core/` that are unit-tested on the hos
 | `core/EngineAssets` | Copies bundled keymaps to `files/qemu-share` once per app update and writes `resolv.conf` for slirp. |
 | `core/DeviceReport` | Hardware/OS snapshot: ABI, RAM, free storage, page size, phantom-process setting, warnings. |
 | `core/Setup`, `core/Vm` | Process-wide, synchronized state snapshots that the activities poll (no binders). |
+| `ui/Ui` | Material 3 Expressive toolkit built from platform views: dynamic wallpaper colour (API 31+) with M3 dark baseline fallback, tonal surfaces, shape scale, display/headline type, spring press + staggered entrance motion, pill buttons, cards, hero container. |
 | `ui/VncView` | Framebuffer view (`Bitmap` + `Canvas`), touch/touchpad/pinch gestures, soft-keyboard input connection, RFB mouse/key events. |
 | `vnc/RfbClient`, `vnc/Keysyms`, `vnc/Modifiers`, `LocalConn` | RFB 3.3/3.8 client over a local socket, keysyms, modifier state machine. Adapted from Qemu_Android. |
 

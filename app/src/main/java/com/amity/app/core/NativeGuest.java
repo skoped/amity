@@ -7,6 +7,14 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Deque;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -110,75 +118,229 @@ public final class NativeGuest {
             "lib/libc.so",
             "lib64/libc.so",
     };
+    /** Where musl looks for shared libraries; both are rewritten into the guest root by ohshim. */
+    private static final String[] LIB_DIRS = {"system/lib64", "system/lib"};
 
     /**
-     * Reads the minimal guest root out of {@code system.img}: the shell, the musl loader and the
-     * {@code libc.so} names it is reached by, plus the loader's path and namespace files.
-     * Re-uses an existing root when it was built from the same image. Returns null on success or
-     * a short error message. Safe to call from a background thread; blocking file IO only.
+     * M1: reads the minimal guest root out of {@code system.img} — the shell, the musl loader,
+     * the {@code libc.so} names and the loader's path/namespace files.
+     *
+     * <p>M2 groundwork: for every path in {@code extraPrograms} it also copies that program's
+     * complete {@code DT_NEEDED} chain (found with {@link ElfNeeded}) from {@code system/lib64}
+     * or {@code system/lib} into the guest root, so programs other than the shell (for example
+     * {@code toybox}) can be started as the shim's primary program.
+     *
+     * <p>The root is built incrementally: the stamp file lists the image fingerprint and each
+     * program whose libraries are already present, so later runs only add what is missing.
+     * Returns null on success or a short error message. Blocking; call from a background thread.
      */
-    public static String materialise(File systemImage, File guestRoot, String imageStamp) {
-        String stamp = imageStamp + ":" + GUEST_PROGRAM + ":m1";
+    public static synchronized String materialise(File systemImage, File guestRoot, String imageStamp,
+                                                   String... extraPrograms) {
+        if (systemImage == null || !systemImage.isFile()) return "system.img not found";
         File stampFile = new File(guestRoot, STAMP);
-        if (rootLooksReady(guestRoot, stampFile, stamp)) return null;
+        Set<String> units = readUnits(guestRoot, stampFile, imageStamp);
+        boolean fresh = false;
+        if (units == null) {
+            ImageStore.deleteRecursively(guestRoot);
+            if (!guestRoot.mkdirs() && !guestRoot.isDirectory()) return "cannot create " + guestRoot;
+            units = new LinkedHashSet<>();
+            fresh = true;
+        }
+        List<String> wanted = new ArrayList<>();
+        if (extraPrograms != null) {
+            for (String p : extraPrograms) {
+                if (p != null && !p.isEmpty() && !units.contains("prog:" + p)) wanted.add(p);
+            }
+        }
+        if (!fresh && wanted.isEmpty()) return null;
 
-        ImageStore.deleteRecursively(guestRoot);
-        if (!guestRoot.mkdirs() && !guestRoot.isDirectory()) {
-            return "cannot create " + guestRoot;
-        }
-        if (systemImage == null || !systemImage.isFile()) {
-            return "system.img not found";
-        }
         try (Ext4Reader fs = new Ext4Reader(systemImage)) {
-            byte[] loader = readRequired(fs, "system/lib/ld-musl-aarch64.so.1");
-            byte[] sh = readRequired(fs, "system/bin/sh");
-            write(guestRoot, "system/lib/ld-musl-aarch64.so.1", loader);
-            write(guestRoot, "system/bin/sh", sh);
-            // In the image /system/lib64/libc.so is a symlink to ../lib/ld-musl-aarch64.so.1.
-            // A plain copy is equivalent here and avoids absolute-symlink traps in app storage.
-            write(guestRoot, "system/lib64/libc.so", loader);
-            write(guestRoot, "lib/ld-musl-aarch64.so.1", loader);
-            write(guestRoot, "lib/libc.so", loader);
-            write(guestRoot, "lib64/libc.so", loader);
+            if (fresh) {
+                byte[] loader = readRequired(fs, "system/lib/ld-musl-aarch64.so.1");
+                byte[] sh = readRequired(fs, GUEST_PROGRAM);
+                write(guestRoot, "system/lib/ld-musl-aarch64.so.1", loader);
+                write(guestRoot, GUEST_PROGRAM, sh);
+                // In the image /system/lib64/libc.so is a symlink to ../lib/ld-musl-aarch64.so.1.
+                // A plain copy is equivalent here and avoids symlink traps in app storage.
+                write(guestRoot, "system/lib64/libc.so", loader);
+                write(guestRoot, "lib/ld-musl-aarch64.so.1", loader);
+                write(guestRoot, "lib/libc.so", loader);
+                write(guestRoot, "lib64/libc.so", loader);
 
-            // Loader configuration, when the image has it. Missing optional files are fine.
-            copyOptional(fs, guestRoot, "system/etc/ld-musl-aarch64.path", "etc/ld-musl-aarch64.path");
-            copyOptional(fs, guestRoot, "system/etc/ld-musl-namespace-aarch64.ini",
-                    "etc/ld-musl-namespace-aarch64.ini");
+                // Loader configuration, when the image has it. Missing optional files are fine.
+                copyOptional(fs, guestRoot, "system/etc/ld-musl-aarch64.path", "etc/ld-musl-aarch64.path");
+                copyOptional(fs, guestRoot, "system/etc/ld-musl-namespace-aarch64.ini",
+                        "etc/ld-musl-namespace-aarch64.ini");
 
-            File tmp = new File(guestRoot, "tmp");
-            if (!tmp.mkdirs() && !tmp.isDirectory()) return "cannot create " + tmp;
-
-            try (FileOutputStream out = new FileOutputStream(stampFile)) {
-                out.write(stamp.getBytes(StandardCharsets.UTF_8));
+                File tmp = new File(guestRoot, "tmp");
+                if (!tmp.mkdirs() && !tmp.isDirectory()) return "cannot create " + tmp;
+                units.add("core");
+                writeStamp(stampFile, imageStamp, units);
+            }
+            if (!wanted.isEmpty()) {
+                // Do not record a program as ready unless all of its libraries were copied.
+                String imageStampForWrite = imageStamp;
+                for (String program : wanted) {
+                    String err = ensureLibraries(fs, guestRoot, program);
+                    if (err != null) {
+                        writeStamp(stampFile, imageStampForWrite, units);
+                        return err;
+                    }
+                    units.add("prog:" + program);
+                }
+                writeStamp(stampFile, imageStampForWrite, units);
             }
             return null;
         } catch (IOException | RuntimeException e) {
-            ImageStore.deleteRecursively(guestRoot);
+            if (fresh) ImageStore.deleteRecursively(guestRoot);
             return "reading system.img: " + e.getMessage();
         }
     }
 
-    private static boolean rootLooksReady(File guestRoot, File stampFile, String stamp) {
+    /** Extracts every library the program (and its libraries) needs, recursively. */
+    private static String ensureLibraries(Ext4Reader fs, File guestRoot, String program) throws IOException {
+        Deque<String> queue = new ArrayDeque<>();
+        Set<String> visitedPaths = new HashSet<>();
+        Set<String> copiedNames = new HashSet<>();
+        queue.add(program);
+        while (!queue.isEmpty()) {
+            String guestPath = queue.removeFirst();
+            if (!visitedPaths.add(guestPath)) continue;
+            byte[] data;
+            try {
+                data = readImageFile(fs, guestPath);
+            } catch (IOException e) {
+                return program + ": " + e.getMessage();
+            }
+            ElfNeeded.Info info = ElfNeeded.parse(data);
+            if (!info.valid()) {
+                return guestPath + " is not an ELF64 aarch64 PIE program";
+            }
+            if (guestPath.equals(program)) {
+                // The primary program itself must exist in the guest root too; ohshim reads it
+                // from there by the guest path /system/bin/<name>.
+                String rel = program.startsWith("/") ? program.substring(1) : program;
+                File out = new File(guestRoot, rel);
+                if (!out.isFile() || out.length() != data.length) write(guestRoot, rel, data);
+            }
+            for (String lib : info.needed) {
+                if (copiedNames.contains(lib)) continue;
+                String libGuestPath = findLibrary(fs, lib);
+                if (libGuestPath == null) {
+                    return "missing library " + lib + " (needed by " + guestPath + ") in system.img";
+                }
+                byte[] libData = readImageFile(fs, libGuestPath);
+                ElfNeeded.Info libInfo = ElfNeeded.parse(libData);
+                if (!libInfo.elf64 || !libInfo.aarch64) {
+                    return "library " + lib + " (" + libGuestPath + ") is not an ELF64 aarch64 library";
+                }
+                // musl searches /system/lib64 first, so every dependency is written there under
+                // the name the loader asked for. Symlinks in the image become plain copies.
+                String rel = "system/lib64/" + libName(lib);
+                File out = new File(guestRoot, rel);
+                if (!out.isFile() || out.length() != libData.length) write(guestRoot, rel, libData);
+                copiedNames.add(lib);
+                queue.addLast(libGuestPath);
+            }
+        }
+        return null;
+    }
+
+    /** Finds a needed library by soname: system/lib64 first, then system/lib, following symlinks. */
+    private static String findLibrary(Ext4Reader fs, String name) throws IOException {
+        String file = libName(name);
+        for (String dir : LIB_DIRS) {
+            String candidate = dir + "/" + file;
+            Resolved r = resolve(fs, candidate);
+            if (r != null && r.inode.isFile()) return r.path;
+        }
+        return null;
+    }
+
+    private static String libName(String needed) {
+        int i = needed.lastIndexOf('/');
+        return i >= 0 ? needed.substring(i + 1) : needed;
+    }
+
+    /** A path in the image with its symlinks resolved (target relative to the link's directory). */
+    private static final class Resolved {
+        final String path;
+        final Ext4Reader.Inode inode;
+        Resolved(String path, Ext4Reader.Inode inode) { this.path = path; this.inode = inode; }
+    }
+
+    private static Resolved resolve(Ext4Reader fs, String path) throws IOException {
+        String current = normalize(path);
+        for (int depth = 0; depth < 12; depth++) {
+            Ext4Reader.Inode in = fs.lookup(current);
+            if (in == null) return null;
+            if (!in.isSymlink()) return new Resolved(current, in);
+            String target = fs.readlink(in);
+            if (target.startsWith("/")) {
+                current = normalize(target);
+            } else {
+                int slash = current.lastIndexOf('/');
+                current = normalize((slash > 0 ? current.substring(0, slash) : "") + "/" + target);
+            }
+        }
+        return null; // symlink loop
+    }
+
+    private static String normalize(String path) {
+        Deque<String> parts = new ArrayDeque<>();
+        for (String p : path.split("/")) {
+            if (p.isEmpty() || ".".equals(p)) continue;
+            if ("..".equals(p)) {
+                if (!parts.isEmpty()) parts.removeLast();
+            } else {
+                parts.addLast(p);
+            }
+        }
+        if (parts.isEmpty()) return "/";
+        StringBuilder sb = new StringBuilder();
+        for (String p : parts) sb.append('/').append(p);
+        return sb.toString();
+    }
+
+    private static Set<String> readUnits(File guestRoot, File stampFile, String imageStamp) {
         try {
-            if (!stampFile.isFile() || stampFile.length() > 512) return false;
-            byte[] got = java.nio.file.Files.readAllBytes(stampFile.toPath());
-            if (!stamp.equals(new String(got, StandardCharsets.UTF_8))) return false;
+            if (!stampFile.isFile() || stampFile.length() > 8192) return null;
+            String[] lines = new String(java.nio.file.Files.readAllBytes(stampFile.toPath()),
+                    StandardCharsets.UTF_8).split("\n");
+            if (lines.length == 0 || !("v2:" + imageStamp).equals(lines[0])) return null;
+            for (String rel : REQUIRED) {
+                File f = new File(guestRoot, rel);
+                if (!f.isFile() || f.length() == 0) return null;
+            }
+            Set<String> units = new LinkedHashSet<>();
+            for (int i = 1; i < lines.length; i++) {
+                if (!lines[i].isEmpty()) units.add(lines[i]);
+            }
+            return units.contains("core") ? units : null;
         } catch (IOException | RuntimeException e) {
-            return false;
+            return null;
         }
-        for (String rel : REQUIRED) {
-            File f = new File(guestRoot, rel);
-            if (!f.isFile() || f.length() == 0) return false;
+    }
+
+    private static void writeStamp(File stampFile, String imageStamp, Set<String> units) throws IOException {
+        StringBuilder sb = new StringBuilder("v2:").append(imageStamp).append('\n');
+        for (String u : units) sb.append(u).append('\n');
+        try (FileOutputStream out = new FileOutputStream(stampFile)) {
+            out.write(sb.toString().getBytes(StandardCharsets.UTF_8));
         }
-        return true;
+    }
+
+    private static byte[] readImageFile(Ext4Reader fs, String guestPath) throws IOException {
+        Resolved r = resolve(fs, guestPath);
+        if (r == null) throw new IOException(guestPath + " is missing from the image");
+        if (!r.inode.isFile()) throw new IOException(guestPath + " is not a regular file in the image");
+        return fs.readFile(r.inode);
     }
 
     private static byte[] readRequired(Ext4Reader fs, String path) throws IOException {
-        Ext4Reader.Inode in = fs.lookup(path);
-        if (in == null) throw new IOException(path + " is missing from the image");
-        if (in.isSymlink()) throw new IOException(path + " is a symlink in the image");
-        return fs.readFile(in);
+        byte[] data = readImageFile(fs, path);
+        if (data.length == 0) throw new IOException(path + " is empty in the image");
+        return data;
     }
 
     private static void write(File root, String rel, byte[] data) throws IOException {
@@ -195,13 +357,30 @@ public final class NativeGuest {
     }
 
     private static void copyOptional(Ext4Reader fs, File root, String imagePath, String rel) throws IOException {
-        Ext4Reader.Inode in = fs.lookup(imagePath);
-        if (in == null || !in.isFile()) return;
-        write(root, rel, fs.readFile(in));
+        Resolved r = resolve(fs, imagePath);
+        if (r == null || !r.inode.isFile()) return;
+        write(root, rel, fs.readFile(r.inode));
+    }
+
+    /** Result of running one guest program through the shim (used by the native console). */
+    public static final class Exec {
+        public final boolean started;
+        public final boolean timedOut;
+        public final int exitCode;
+        public final String output;
+        public final String error;
+
+        Exec(boolean started, boolean timedOut, int exitCode, String output, String error) {
+            this.started = started;
+            this.timedOut = timedOut;
+            this.exitCode = exitCode;
+            this.output = output == null ? "" : output;
+            this.error = error == null ? "" : error;
+        }
     }
 
     /**
-     * Starts the shim as a direct child of the app: {@code ohshim <guestRoot> /system/bin/sh -c "echo …"}.
+     * M1 acceptance test: {@code ohshim <guestRoot> /system/bin/sh -c "echo hello …"}.
      * Never throws; all failures come back as a {@link Result}.
      */
     public static Result run(File shim, File guestRoot) {
@@ -211,12 +390,30 @@ public final class NativeGuest {
         if (guestRoot == null || !new File(guestRoot, "system/bin/sh").isFile()) {
             return new Result(Verdict.NO_GUEST_ROOT, -1, "", "");
         }
+        Exec ex = exec(shim, guestRoot, GUEST_PROGRAM,
+                Arrays.asList("-c", "echo " + HELLO_LINE), TIMEOUT_SECONDS);
+        if (!ex.started) return new Result(Verdict.FAILED, -1, "could not start shim: " + ex.error, "");
+        if (ex.timedOut) return new Result(Verdict.TIMEOUT, -1, ex.output, "");
+        return new Result(verdictOf(ex.exitCode, ex.output), ex.exitCode, ex.output, "");
+    }
+
+    /**
+     * Runs any guest program as the shim's primary program:
+     * {@code ohshim <guestRoot> <program> <args...>}. The guest root must already contain the
+     * program and its libraries (see {@link #materialise}). Blocking; never throws.
+     */
+    public static Exec exec(File shim, File guestRoot, String program, List<String> args, int timeoutSeconds) {
+        if (shim == null || !shim.isFile()) return new Exec(false, false, -1, "", "shim not found");
+        if (guestRoot == null || !guestRoot.isDirectory()) return new Exec(false, false, -1, "", "guest root not found");
+        if (program == null || program.isEmpty()) return new Exec(false, false, -1, "", "no program");
         Process p = null;
         try {
-            ProcessBuilder pb = new ProcessBuilder(
-                    shim.getAbsolutePath(),
-                    guestRoot.getAbsolutePath(),
-                    GUEST_PROGRAM, "-c", "echo " + HELLO_LINE);
+            List<String> cmd = new ArrayList<>();
+            cmd.add(shim.getAbsolutePath());
+            cmd.add(guestRoot.getAbsolutePath());
+            cmd.add(program);
+            if (args != null) cmd.addAll(args);
+            ProcessBuilder pb = new ProcessBuilder(cmd);
             pb.directory(guestRoot);
             pb.redirectErrorStream(true);
             pb.environment().put("OHSHIM_VERBOSE", "1");
@@ -225,21 +422,21 @@ public final class NativeGuest {
                 p.getOutputStream().close();
             } catch (IOException ignored) {
             }
-            boolean finished = p.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            boolean finished = p.waitFor(Math.max(1, timeoutSeconds), TimeUnit.SECONDS);
             if (!finished) {
                 p.destroyForcibly();
                 p.waitFor(2, TimeUnit.SECONDS);
-                return new Result(Verdict.TIMEOUT, -1, readBoundedQuietly(p.getInputStream()), "");
+                return new Exec(true, true, -1, readBoundedQuietly(p.getInputStream()), "");
             }
             int code = p.exitValue();
             String output = readBoundedQuietly(p.getInputStream());
-            return new Result(verdictOf(code, output), code, output, "");
+            return new Exec(true, false, code, output, "");
         } catch (IOException e) {
-            return new Result(Verdict.FAILED, -1, "could not start shim: " + e, "");
+            return new Exec(false, false, -1, "", String.valueOf(e.getMessage()));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             if (p != null) p.destroyForcibly();
-            return new Result(Verdict.FAILED, -1, "interrupted", "");
+            return new Exec(false, false, -1, "", "interrupted");
         }
     }
 
