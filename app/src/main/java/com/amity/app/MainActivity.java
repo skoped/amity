@@ -58,6 +58,7 @@ public class MainActivity extends Activity {
     private Button secondaryButton;
     private Button memoryButton;
     private Button displayButton;
+    private Button cpuButton;
     private LinearLayout deviceRows;
     private TextView deviceSummary;
     private TextView deviceWarnings;
@@ -355,9 +356,23 @@ public class MainActivity extends Activity {
         displayButton.setOnClickListener(v -> cycleResolution());
         card.addView(displayButton, Ui.lpMatchTop(9, this));
 
+        cpuButton = Ui.button(this, "CPU cores", false);
+        cpuButton.setOnClickListener(v -> cycleCpu());
+        card.addView(cpuButton, Ui.lpMatchTop(9, this));
+
+        // Honest status of GPU acceleration: this engine cannot use the phone's GPU at all.
+        TextView gpu = Ui.text(this,
+                "Graphics  ·  GPU acceleration is not available. QEMU " + AmityConfig.QEMU_VERSION
+                        + " here is built without OpenGL/virgl, so the phone's GPU (e.g. Adreno) is not used by the VM; "
+                        + "OpenHarmony renders in software inside the emulated CPU.",
+                12, Ui.MUTED, false);
+        card.addView(gpu, Ui.lpMatchTop(12, this));
+
         TextView note = Ui.text(this,
-                "QEMU " + AmityConfig.QEMU_VERSION + " is bundled in the APK. Changes apply on the next boot. "
-                        + "Use 3 GB or less on 8 GB phones; pick 4 GB only if Android has plenty of free RAM.",
+                "Changes apply on the next boot. Every boot uses multi-threaded TCG with a 512 MB translation cache "
+                        + "and write-back disk caching. More vCPUs help OpenHarmony's many services; a smaller display "
+                        + "means fewer pixels for the software renderer. Use 3 GB or less on 8 GB phones; pick 4 GB "
+                        + "only if Android has plenty of free RAM.",
                 12, Ui.FAINT, false);
         card.addView(note, Ui.lpMatchTop(10, this));
         return card;
@@ -370,8 +385,10 @@ public class MainActivity extends Activity {
                 "• OpenHarmony boots inside a QEMU virtual machine using TCG software emulation. "
                         + "It does not run on your phone's kernel or hardware directly.\n\n"
                         + "• No root, flashing or Android changes. The image lives in Amity's private storage.\n\n"
-                        + "• TCG is slow: expect a long first boot and a laggy desktop. Audio, GPU acceleration, "
-                        + "camera, sensors and Wi-Fi bridging are not implemented in this alpha.\n\n"
+                        + "• TCG is slow: expect a long first boot and a laggy desktop. The phone's GPU cannot help: "
+                        + "the bundled QEMU engine has no OpenGL/virgl backend, so the Adreno GPU is never used by the "
+                        + "VM and there is no GPU switch to turn on. Audio, camera, sensors and Wi-Fi bridging are not "
+                        + "implemented in this alpha.\n\n"
                         + "• Native execution is at milestone M1: the gate check only tests the syscall-shim mechanism "
                         + "(the iDroid / Droidmony approach), and the native test runs one OpenHarmony binary "
                         + "(the shell printing a line) inside Amity's own sandbox. It does not run OpenHarmony's "
@@ -518,6 +535,24 @@ public class MainActivity extends Activity {
             return;
         }
         VmSettings.setResolutionIndex(this, (VmSettings.resolutionIndex(this) + 1) % VmSettings.RESOLUTIONS.length);
+        refreshUi();
+    }
+
+    private void cycleCpu() {
+        if (Vm.snapshot().running) {
+            Toast.makeText(this, "Stop the VM before changing resources.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        int cur = VmSettings.cpusPref(this);
+        int[] choices = VmSettings.CPU_CHOICES;
+        int next = choices[0];
+        for (int i = 0; i < choices.length; i++) {
+            if (choices[i] == cur) {
+                next = choices[(i + 1) % choices.length];
+                break;
+            }
+        }
+        VmSettings.setCpusPref(this, next);
         refreshUi();
     }
 
@@ -972,9 +1007,11 @@ public class MainActivity extends Activity {
 
         // VM settings buttons
         memoryButton.setText("Memory  ·  " + VmSettings.memoryLabel(this));
-        displayButton.setText("Display  ·  " + VmSettings.resolutionLabel(this) + "  (" + VmSettings.cpus() + " vCPU)");
+        displayButton.setText("Display  ·  " + VmSettings.resolutionLabel(this));
+        cpuButton.setText("CPU cores  ·  " + VmSettings.cpusLabel(this) + " vCPU");
         memoryButton.setEnabled(!running);
         displayButton.setEnabled(!running);
+        cpuButton.setEnabled(!running);
 
         if (running) {
             statusDot.setTextColor(Ui.OK);

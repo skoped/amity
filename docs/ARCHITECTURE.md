@@ -185,4 +185,6 @@ screen.
   finishes well inside the limit, but a very slow connection could in principle be cut off.
 - The QMP socket is created and removed but not used by the app yet (useful later for clean
   shutdown or status queries).
-- No audio backend, no HDR/GPU acceleration, no snapshots.
+- No audio backend, no HDR/GPU acceleration (the bundled QEMU is built without OpenGL/virglrenderer,
+  so the phone's GPU cannot be passed to the guest), no snapshots. Since 0.2.0-alpha.6 the engine
+  runs with `-accel tcg,thread=multi,tb-size=512` and `cache=unsafe` on the writable disks.

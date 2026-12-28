@@ -238,13 +238,14 @@ public class VmService extends Service {
             int idx = VmSettings.resolutionIndex(this);
             int[] res = VmSettings.RESOLUTIONS[idx];
             int memoryMb = VmSettings.memoryMb(this);
-            int cpus = VmSettings.cpus();
+            int cpus = VmSettings.cpus(this);
             List<String> cmd = QemuCommand.build(bin, root, ImageStore.shareDir(this),
                     runDir, res[0], res[1], memoryMb, cpus);
 
             Vm.appendLog("Launching OpenHarmony " + AmityConfig.OHOS_RELEASE
-                    + " with QEMU " + AmityConfig.QEMU_VERSION + " (TCG, "
-                    + res[0] + "x" + res[1] + ", " + memoryMb + " MB, " + cpus + " vCPU)\n");
+                    + " with QEMU " + AmityConfig.QEMU_VERSION + " (TCG multi-thread, TB cache "
+                    + QemuCommand.TCG_TB_SIZE_MB + " MB, " + res[0] + "x" + res[1] + ", "
+                    + memoryMb + " MB, " + cpus + " vCPU)\n");
             Vm.appendLog("$ " + describe(cmd) + "\n\n");
 
             ProcessBuilder pb = new ProcessBuilder(cmd);

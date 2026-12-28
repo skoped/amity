@@ -13,6 +13,19 @@ import java.util.List;
  * sockets in the app's private run directory, serial output goes to a log file in
  * that directory, and the slirp host-forward for HDC is omitted because Amity does
  * not expose HDC. The guest network itself is still user-mode slirp.
+ *
+ * <p>Performance flags added for phones (none change what the guest sees):
+ * <ul>
+ *   <li>{@code -accel tcg,thread=multi,tb-size=512} — one host thread per vCPU and a 512 MiB
+ *       translation-block cache instead of QEMU's 32 MiB default, so the code of a large
+ *       system is translated once rather than repeatedly.</li>
+ *   <li>{@code cache=unsafe} on the three writable disks — guest flushes are acknowledged
+ *       instead of forcing a host fsync on every database commit. The data still passes
+ *       through the host page cache; only an Android crash or power loss can lose the last
+ *       writes, which is acceptable for a throw-away demo VM.</li>
+ * </ul>
+ * There is deliberately no GPU option here: this QEMU binary is built without OpenGL or
+ * virglrenderer, so the phone's Adreno GPU cannot be handed to the guest.
  */
 public final class QemuCommand {
     private QemuCommand() {}
@@ -31,6 +44,10 @@ public final class QemuCommand {
 
     public static final String CPU = "cortex-a57";
     public static final String MACHINE = "virt";
+    /** TCG translation-block cache size in MiB (QEMU's default is 32). */
+    public static final int TCG_TB_SIZE_MB = 512;
+    /** The full {@code -accel} value: multi-threaded TCG plus the larger TB cache. */
+    public static final String ACCEL = "tcg,thread=multi,tb-size=" + TCG_TB_SIZE_MB;
     public static final String NIC_MAC = "12:22:33:44:55:66";
 
     /**
@@ -76,8 +93,9 @@ public final class QemuCommand {
         a.add("-cpu"); a.add(CPU);
         a.add("-smp"); a.add(Integer.toString(cpus));
         a.add("-m"); a.add(memoryMb + "M");
-        // Plain TCG matches the upstream launcher; there is no KVM/HVF in the app sandbox.
-        a.add("-accel"); a.add("tcg");
+        // No KVM/HVF in the app sandbox, so TCG it is; one thread per vCPU and a bigger
+        // translation cache (see the class comment) are the two safe speed levers QEMU has.
+        a.add("-accel"); a.add(ACCEL);
 
         a.add("-kernel"); a.add(new File(images, "Image").getAbsolutePath());
         a.add("-initrd"); a.add(new File(images, "ramdisk.img").getAbsolutePath());
@@ -118,8 +136,9 @@ public final class QemuCommand {
     }
 
     private static void addDisk(List<String> a, File images, String id, boolean lockOff) {
+        // Writable disks (sys_prod, chip_prod, userdata) skip host fsyncs; see the class comment.
         String drive = "if=none,file=" + new File(images, id + ".img").getAbsolutePath()
-                + ",format=raw,id=" + id + (lockOff ? ",file.locking=off" : "");
+                + ",format=raw,id=" + id + (lockOff ? ",file.locking=off" : ",cache=unsafe");
         a.add("-drive"); a.add(drive);
         a.add("-device"); a.add("virtio-blk-device,drive=" + id + ",serial=" + id);
     }

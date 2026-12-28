@@ -45,7 +45,9 @@ public class QemuCommandTest {
         assertEquals(new File("/native/libqemu-system-aarch64.so").getAbsolutePath(), a.get(0));
         assertEquals("virt", valueAfter(a, "-machine"));
         assertEquals("cortex-a57", valueAfter(a, "-cpu"));
-        assertEquals("tcg", valueAfter(a, "-accel"));
+        // Multi-threaded TCG and a 512 MiB translation cache; still no KVM/HVF anywhere.
+        assertEquals("tcg,thread=multi,tb-size=512", valueAfter(a, "-accel"));
+        assertEquals(QemuCommand.ACCEL, valueAfter(a, "-accel"));
         assertEquals("4", valueAfter(a, "-smp"));
         assertEquals("3072M", valueAfter(a, "-m"));
         assertEquals("en-us", valueAfter(a, "-k"));
@@ -94,6 +96,17 @@ public class QemuCommandTest {
         }
         assertTrue(userdataDrive > 0);
         assertFalse(a.get(userdataDrive).contains("file.locking=off"));
+        // Writable disks (sys_prod, chip_prod, userdata) skip host fsyncs; read-only ones keep default caching.
+        for (int i = 0; i < a.size(); i++) {
+            String s = a.get(i);
+            if (!s.startsWith("if=none,file=")) continue;
+            boolean writable = s.contains("id=sys_prod") || s.contains("id=chip_prod") || s.contains("id=userdata");
+            if (writable) {
+                assertTrue(s, s.contains(",cache=unsafe"));
+            } else {
+                assertFalse(s, s.contains("cache=unsafe"));
+            }
+        }
     }
 
     @Test

@@ -10,8 +10,29 @@ QEMU engine.
 > generic `virt` ARM64 machine and OpenHarmony boots inside it. No root, no flashing, no
 > changes to Android.
 
-**Status:** `0.2.0-alpha.5` — early developer preview. The virtual machine is still the working
+**Status:** `0.2.0-alpha.6` — early developer preview. The virtual machine is still the working
 engine (QEMU/TCG, not native).
+
+`0.2.0-alpha.6` is a **VM speed** release. On a physical arm64 phone the VM runs but is very
+laggy (user report, 28 December 2026), and the phone's GPU cannot change that: the bundled QEMU
+11.1.3 engine is built **without OpenGL or virglrenderer** (it links only `libc`, `libm`, `libdl`,
+and answers `OpenGL support was not enabled in this build of QEMU`), so there is no GPU option
+to switch on — using the Adreno GPU would need a different QEMU build with a host GL/EGL
+backend, a separate project. What alpha.6 does instead is turn on the speed levers that exist
+inside TCG and make them adjustable on the home screen:
+
+- **Multi-threaded TCG with a 512 MB translation cache:** `-accel tcg,thread=multi,tb-size=512`
+  (QEMU's default cache is 32 MB). Previously the `-accel` value was plain `tcg`.
+- **Write-back disk caching:** the three writable disks (`sys_prod`, `chip_prod`, `userdata`)
+  use `cache=unsafe`, so guest flushes no longer force a host fsync on every database commit.
+  Data still goes through the host page cache; only an Android crash or power loss can lose
+  the last writes.
+- **CPU cores setting:** vCPUs can now be chosen (Auto, 2, 4, 6 or 8; Auto is the previous rule,
+  min(4, cores)). More vCPUs give OpenHarmony's many services more TCG threads.
+- **Lighter display option:** `540 x 960` added to the display choices — the guest renders in
+  software inside the emulated CPU, so fewer pixels is a direct speed-up.
+- The *Virtual machine* card now states plainly that GPU acceleration is not available in this
+  engine, and its log line records the TCG mode, cache size, display, memory and vCPU count.
 
 `0.2.0-alpha.4` added the first step of the native route (M1 prototype) and the troubleshooting
 log export. Its first hardware run (user's arm64 phone, 28 December 2026) materialised the guest
@@ -113,7 +134,7 @@ screen) is the most useful contribution right now. See [Feedback](#feedback).
 
 ## Install and first run
 
-1. Download the latest `amity-0.2.0-alpha.5.apk` from the [Releases](../../releases) page and install it
+1. Download the latest `amity-0.2.0-alpha.6.apk` from the [Releases](../../releases) page and install it
    (you will need to allow installing unknown apps for your browser/file manager).
 2. Open Amity. The home screen shows what your device can do and any warnings. Optional: tap
    **Run gate check** in the *Syscall gate check* card. It takes a moment and reports either
@@ -151,10 +172,34 @@ screen) is the most useful contribution right now. See [Feedback](#feedback).
 
 ### VM settings
 
-On the home screen you can choose the VM memory (Auto, or 1536–4096 MB) and display resolution
-(720×1280, 800×1280, 800×500, 1280×720). If Android kills QEMU on a low-memory phone, pick a
-smaller memory size. Some ROMs enable a "phantom process killer" that stops child processes;
-the device card warns you and names the Developer options setting to turn off.
+On the home screen you can choose:
+
+- **Memory:** Auto, or 1536–4096 MB. If Android kills QEMU on a low-memory phone, pick a
+  smaller size.
+- **Display:** 720×1280 (default), 800×1280, 800×500, 1280×720, or 540×960 (fewest pixels —
+  lightest for the guest's software renderer).
+- **CPU cores:** Auto (up to 4, the earlier fixed rule), 2, 4, 6 or 8 vCPUs.
+
+All boots use multi-threaded TCG (`thread=multi`), a 512 MB translation-block cache and
+write-back caching on the writable disks (see `QemuCommand.java`); there is no switch for those
+because they are always on. Some ROMs enable a "phantom process killer" that stops child
+processes; the device card warns you and names the Developer options setting to turn off.
+
+### Why the VM is slow, and why there is no GPU switch
+
+- **TCG is a software CPU.** QEMU translates guest instructions block by block on the phone's
+  CPU; the app sandbox has no KVM, so a guest is inherently many times slower than native.
+- **No GPU acceleration is possible with the bundled engine.** In 0.2.0-alpha.6 the QEMU binary
+  (`Qemu_Android` v0.2.1, QEMU 11.1.3) was inspected: its only shared-library dependencies are
+  `libc`, `libm` and `libdl`, it contains no virglrenderer or EGL code, and it reports
+  `OpenGL support was not enabled in this build of QEMU`. Its `virtio-gpu-gl` device is
+  therefore unusable, and the VM cannot touch the phone's Adreno GPU. (The OpenHarmony image
+  itself does ship Mesa/EGL/GLES libraries and a `virtio_gpu_dri` driver, so the guest side
+  exists; the missing piece is a QEMU built with virglrenderer and an Android EGL host
+  backend — and even then QEMU's VNC output path would need a readback step.)
+- **What actually helps:** more vCPUs (up to the phone's cores), the larger translation cache,
+  skipped host fsyncs, more RAM, and a smaller display. The home screen's *Virtual machine* card
+  has these settings; the *Troubleshooting* log records which ones were used.
 
 ## Build from source
 
@@ -234,7 +279,8 @@ ports) and a staged plan are in [docs/NATIVE-ROUTES.md](docs/NATIVE-ROUTES.md) a
 
 ## Known limitations (alpha)
 
-- **Slow:** TCG software emulation only. No KVM/HVF, no GPU acceleration.
+- **Slow:** TCG software emulation only. No KVM/HVF, no GPU acceleration (the bundled QEMU is
+  built without OpenGL/virglrenderer; see *Why the VM is slow* above).
 - **No audio output:** the guest sees an ES1370 sound card, but QEMU is told to use no audio backend.
 - **No camera, sensors, Bluetooth, telephony or Wi-Fi bridging.** Guest networking is QEMU user-mode
   (slirp) over the phone's connection, with the phone's DNS servers written to a resolv.conf.

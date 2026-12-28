@@ -3,7 +3,7 @@ package com.amity.app.core;
 import android.content.Context;
 import android.content.SharedPreferences;
 
-/** User-selectable VM resources. A zero memory value means "auto". */
+/** User-selectable VM resources. A zero memory or CPU value means "auto". */
 public final class VmSettings {
     private VmSettings() {}
 
@@ -12,7 +12,11 @@ public final class VmSettings {
             {800, 1280},
             {800, 500},    // upstream default
             {1280, 720},   // landscape
+            {540, 960},    // fewest pixels: lightest for the guest's software renderer
     };
+
+    /** vCPU choices offered in the UI. 0 = auto (the value used before this setting existed). */
+    public static final int[] CPU_CHOICES = {0, 2, 4, 6, 8};
 
     private static SharedPreferences prefs(Context c) {
         return c.getSharedPreferences("amity_vm", Context.MODE_PRIVATE);
@@ -47,8 +51,32 @@ public final class VmSettings {
         return autoMemoryMb(DeviceReport.totalRamMb(c));
     }
 
-    public static int cpus() {
-        return Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors()));
+    /** Auto vCPU count for a host with the given number of cores: the old fixed rule. */
+    public static int autoCpus(int cores) {
+        return Math.max(2, Math.min(4, cores));
+    }
+
+    /** Explicit vCPU preference: 0 means auto. Values are clamped to what the phone can run. */
+    public static int cpusPref(Context c) {
+        int pref = prefs(c).getInt("cpus", 0);
+        if (pref == 0) return 0;
+        return Math.max(2, Math.min(8, pref));
+    }
+
+    public static void setCpusPref(Context c, int cpus) {
+        prefs(c).edit().putInt("cpus", cpus).apply();
+    }
+
+    public static int cpus(Context c) {
+        int pref = cpusPref(c);
+        int cores = Runtime.getRuntime().availableProcessors();
+        if (pref > 0) return Math.min(pref, Math.max(2, cores));
+        return autoCpus(cores);
+    }
+
+    public static String cpusLabel(Context c) {
+        int pref = cpusPref(c);
+        return pref == 0 ? "Auto (" + autoCpus(Runtime.getRuntime().availableProcessors()) + ")" : pref + "";
     }
 
     public static String memoryLabel(Context c) {
