@@ -1,36 +1,40 @@
 package com.amity.app.core;
 
-/** Pinned upstream artifacts. Bump these together with QemuCommand when upstream changes. */
+/** Pinned upstream artifacts. Bump these together with scripts/fetch-proot.sh when upstream changes. */
 public final class AmityConfig {
     private AmityConfig() {}
 
-    public static final String APP_VERSION = "0.2.0-alpha.9";
+    public static final String APP_VERSION = "0.3.0-alpha.1";
 
-    // OpenHarmony QEMU image: https://github.com/harmony-contrib/ohos-qemu
-    public static final String OHOS_REPO = "harmony-contrib/ohos-qemu";
-    public static final String OHOS_RELEASE = "v20261213";
-    public static final String OHOS_ASSET = "openharmony-qemu-arm64-arm64_virt-phone.tar.gz";
-    public static final long OHOS_ASSET_SIZE = 1137629525L;
-    public static final String OHOS_ASSET_SHA256 =
-            "8845bc4b98548f85e9778890911c2295abdb3cec0ff3c51aa24d27038aeb87c6";
-    public static final String OHOS_RELEASE_URL =
-            "https://github.com/" + OHOS_REPO + "/releases/download/" + OHOS_RELEASE + "/";
-    public static final String OHOS_ASSET_URL = OHOS_RELEASE_URL + OHOS_ASSET;
-    public static final String OHOS_SUMS_URL = OHOS_RELEASE_URL + "SHA256SUMS";
-    public static final String OHOS_RELEASE_PAGE =
-            "https://github.com/" + OHOS_REPO + "/releases/tag/" + OHOS_RELEASE;
+    // Arch Linux ARM aarch64 rootfs: https://archlinuxarm.org (official "latest" tarball, 5 Aug 2026).
+    // Only HTTPS mirrors are listed: os.archlinuxarm.org redirects to plain-HTTP mirrors, which this
+    // app (usesCleartextTraffic=false) does not follow.
+    public static final String ROOTFS_ASSET = "ArchLinuxARM-aarch64-latest.tar.gz";
+    public static final long ROOTFS_SIZE = 829367415L;
+    public static final String ROOTFS_SHA256 =
+            "42a4eeaa038994ffd31fa173256ef2f0ef511358eeb41b9ea1f8626391b9b319";
+    public static final String[] ROOTFS_URLS = {
+            "https://mi.us.mirror.archlinuxarm.org/os/" + ROOTFS_ASSET,
+            "https://fl.us.mirror.archlinuxarm.org/os/" + ROOTFS_ASSET,
+    };
+    public static final String ROOTFS_PAGE = "https://archlinuxarm.org/platforms/armv8/generic";
 
-    // QEMU engine: https://github.com/OakHerculesTurkey/Qemu_Android (GPL-2.0)
-    public static final String ENGINE_REPO = "OakHerculesTurkey/Qemu_Android";
-    public static final String ENGINE_TAG = "v0.2.1";
-    public static final String QEMU_VERSION = "11.1.3";
-    public static final String ENGINE_ASSET = "qemu-11.1.3-android-arm64-v8a.tar.gz";
-    public static final String ENGINE_URL = "https://github.com/" + ENGINE_REPO
-            + "/releases/download/" + ENGINE_TAG + "/" + ENGINE_ASSET;
-    public static final String ENGINE_SHA256 =
-            "d0cb12a06a2481b674e229c7d12f32eb8d776fca5b79e3fc47ff2ce97c2d29cf";
-    public static final String QEMU_BIN_NAME = "libqemu-system-aarch64.so";
+    // Termux proot 5.1.107.106 and its two runtime libraries, packaged by scripts/fetch-proot.sh.
+    public static final String TERMUX_POOL_URL = "https://packages-cf.termux.dev/apt/termux-main/pool/main/";
+    public static final String PROOT_VERSION = "5.1.107.106";
+    public static final String PROOT_DEB_PATH = "p/proot/proot_" + PROOT_VERSION + "_aarch64.deb";
+    public static final String PROOT_DEB_SHA256 =
+            "0ac16044ed235e085e9f18ad834ae96220ef46d60a81449b60a65aa18de7c5fa";
+    public static final String TALLOC_VERSION = "2.6.0";
+    public static final String TALLOC_DEB_PATH = "libt/libtalloc/libtalloc_" + TALLOC_VERSION + "_aarch64.deb";
+    public static final String TALLOC_DEB_SHA256 =
+            "9e1a28ccd53d96cf3f45ee51275f006f642cada4ee551dc38a1a96d4978d753d";
+    public static final String SHMEM_VERSION = "0.7";
+    public static final String SHMEM_DEB_PATH =
+            "liba/libandroid-shmem/libandroid-shmem_" + SHMEM_VERSION + "_aarch64.deb";
+    public static final String SHMEM_DEB_SHA256 =
+            "0da3a24d558b93c92bcf8d611e0826a99ff96e396b148e6cdf33b47c47c57ff6";
 
-    public static final String GITHUB_API_HEADERS_ACCEPT = "application/vnd.github+json";
-    public static final long MIN_FREE_BYTES = 6L * 1024L * 1024L * 1024L; // download + extraction + data
+    /** Download (about 0.8 GB) + unpacked files (about 2 GB) + room for packages. */
+    public static final long MIN_FREE_BYTES = 6L * 1024L * 1024L * 1024L;
 }

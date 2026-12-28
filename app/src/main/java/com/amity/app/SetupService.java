@@ -13,21 +13,23 @@ import android.os.StatFs;
 import android.os.SystemClock;
 
 import com.amity.app.core.AmityConfig;
+import com.amity.app.core.ArchRootfs;
 import com.amity.app.core.DeviceReport;
 import com.amity.app.core.Downloader;
-import com.amity.app.core.ImageStore;
-import com.amity.app.core.QemuCommand;
 import com.amity.app.core.Setup;
 import com.amity.app.core.TarExtractor;
 
 import java.io.File;
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 
 /**
- * Foreground dataSync service that downloads, verifies and unpacks the pinned
- * OpenHarmony image. Work happens on a worker thread; the UI polls {@link Setup}.
+ * Foreground dataSync service that downloads, verifies and unpacks the pinned Arch Linux ARM
+ * rootfs and stages proot's runtime files. Work happens on a worker thread; the UI polls
+ * {@link Setup}.
  */
 public class SetupService extends Service {
 
@@ -54,8 +56,8 @@ public class SetupService extends Service {
         notifications = getSystemService(NotificationManager.class);
         if (notifications != null && notifications.getNotificationChannel(CHANNEL_ID) == null) {
             NotificationChannel ch = new NotificationChannel(CHANNEL_ID,
-                    "OpenHarmony setup", NotificationManager.IMPORTANCE_LOW);
-            ch.setDescription("Download and unpack progress for the OpenHarmony image");
+                    "Arch Linux setup", NotificationManager.IMPORTANCE_LOW);
+            ch.setDescription("Download and unpack progress for the Arch Linux ARM rootfs");
             ch.setShowBadge(false);
             notifications.createNotificationChannel(ch);
         }
@@ -70,7 +72,7 @@ public class SetupService extends Service {
         working = true;
         lastNotify = 0L;
         startForegroundCompat(buildNotification("Preparing setup",
-                "Checking storage and checksum list…", 0, true));
+                "Checking storage and mirror…", 0, true));
         Thread t = new Thread(this::runSetup, "amity-setup");
         worker = t;
         t.start();
@@ -121,10 +123,15 @@ public class SetupService extends Service {
     }
 
     private void runSetup() {
-        File staging = ImageStore.stagingDir(this);
+        ArchRootfs fs = new ArchRootfs(getFilesDir());
+        File staging = fs.stagingDir();
         try {
-            if (ImageStore.isInstalled(this)) {
-                Setup.done("OpenHarmony image is already installed.");
+            // proot's own files (loader, talloc, android-shmem) come from the APK. Stage them
+            // first: if this build was packaged without them, nothing should be downloaded.
+            fs.stageProotFiles(new File(getApplicationInfo().nativeLibraryDir));
+
+            if (fs.isInstalled()) {
+                Setup.done("Arch Linux ARM is already installed.");
                 return;
             }
             if (!DeviceReport.collect(this).arm64) {
@@ -132,102 +139,84 @@ public class SetupService extends Service {
             }
 
             Setup.begin("prepare", "Checking download and storage…");
-            notifyProgress("Preparing setup", "Checking storage and checksum list…", 0, true, true);
+            notifyProgress("Preparing setup", "Checking storage and mirror…", 0, true, true);
 
-            File part = ImageStore.archivePart(this);
-            File downloads = ImageStore.downloadsDir(this);
-            if (!downloads.isDirectory() && !downloads.mkdirs()) {
-                throw new IOException("Cannot create app download directory");
+            File part = fs.archivePart();
+            if (!fs.linuxDir().isDirectory() && !fs.linuxDir().mkdirs()) {
+                throw new IOException("Cannot create app storage directory");
             }
             long have = part.isFile() ? part.length() : 0L;
-            StatFs fs = new StatFs(getFilesDir().getAbsolutePath());
-            long free = fs.getAvailableBytes();
+            StatFs stat = new StatFs(getFilesDir().getAbsolutePath());
+            long free = stat.getAvailableBytes();
             if (free + have < AmityConfig.MIN_FREE_BYTES) {
                 throw new SetupException("Not enough free storage. Setup needs about 6 GB free "
                         + "(counting any partial download). Free up space, then tap Retry setup.");
             }
 
-            // 1. Ask GitHub for the release checksum list and make sure it still names
-            //    the exact hash this build of Amity was pinned to.
-            Setup.begin("verify", "Checking GitHub's SHA256SUMS…");
-            notifyProgress("Verifying release", "Fetching SHA256SUMS from GitHub…", 0, true, true);
-            String sums = fetchChecksumText();
-            String listed = Downloader.checksumFor(sums, AmityConfig.OHOS_ASSET);
-            if (listed == null) {
-                throw new SetupException("GitHub's SHA256SUMS does not list " + AmityConfig.OHOS_ASSET
-                        + ". The upstream release may have changed.");
-            }
-            if (!listed.equals(AmityConfig.OHOS_ASSET_SHA256)) {
-                throw new SetupException("The upstream checksum for this image no longer matches "
-                        + "the one pinned in this version of Amity. For your safety the download "
-                        + "was not started. Install a newer Amity build.");
-            }
+            // 1. Pick a mirror that still serves the exact tarball this build pins.
+            Setup.begin("verify", "Checking the Arch Linux ARM mirror…");
+            notifyProgress("Checking mirror", "Asking the mirror for the tarball size…", 0, true, true);
+            String url = pickMirror();
 
             // 2. Download (or resume) the archive.
-            Setup.progress("download", "Starting download…", have, AmityConfig.OHOS_ASSET_SIZE);
-            Downloader.downloadResumable(AmityConfig.OHOS_ASSET_URL, part,
-                    AmityConfig.OHOS_ASSET_SIZE, (done, total, note) -> {
-                        long t = total > 0 ? total : AmityConfig.OHOS_ASSET_SIZE;
-                        Setup.progress("download", note, done, t);
-                        int permille = (int) Math.max(0, Math.min(1000,
-                                done * 1000L / Math.max(1L, t)));
-                        String text = fmtBytes(done) + " of " + fmtBytes(t)
-                                + "  ·  " + Math.min(100, done * 100L / Math.max(1L, t)) + "%";
-                        notifyProgress("Downloading OpenHarmony", text, permille, false, false);
-                    });
+            Setup.progress("download", "Starting download…", have, AmityConfig.ROOTFS_SIZE);
+            Downloader.downloadResumable(url, part, AmityConfig.ROOTFS_SIZE, (done, total, note) -> {
+                long t = total > 0 ? total : AmityConfig.ROOTFS_SIZE;
+                Setup.progress("download", note, done, t);
+                int permille = (int) Math.max(0, Math.min(1000, done * 1000L / Math.max(1L, t)));
+                String text = fmtBytes(done) + " of " + fmtBytes(t)
+                        + "  ·  " + Math.min(100, done * 100L / Math.max(1L, t)) + "%";
+                notifyProgress("Downloading Arch Linux ARM", text, permille, false, false);
+            });
 
             // 3. Verify the complete archive on-device.
-            Setup.begin("verify", "Verifying SHA-256 of the downloaded image…");
+            Setup.begin("verify", "Verifying SHA-256 of the downloaded rootfs…");
             notifyProgress("Verifying download", "Computing SHA-256…", 0, true, true);
             String actual = Downloader.sha256(part);
-            if (!actual.equalsIgnoreCase(AmityConfig.OHOS_ASSET_SHA256)) {
+            if (!actual.equalsIgnoreCase(AmityConfig.ROOTFS_SHA256)) {
                 // A corrupt partial file would only poison every future resume.
                 //noinspection ResultOfMethodCallIgnored
                 part.delete();
-                throw new SetupException("The downloaded image failed its SHA-256 check and was "
+                throw new SetupException("The downloaded rootfs failed its SHA-256 check and was "
                         + "removed. Tap Retry setup to download it again.");
             }
 
-            // 4. Unpack and move the image root into its final location.
-            Setup.begin("extract", "Unpacking OpenHarmony (about 4.8 GB)…");
-            notifyProgress("Unpacking OpenHarmony", "Starting extraction…", 0, true, true);
+            // 4. Unpack into the staging directory.
+            Setup.begin("extract", "Unpacking Arch Linux ARM (about 2 GB of files)…");
+            notifyProgress("Unpacking Arch Linux ARM", "Starting extraction…", 0, true, true);
             TarExtractor.Result result = TarExtractor.extract(part, staging,
                     (bytes, files, entry) -> {
                         Setup.progress("extract", "Unpacked " + files + " files  ·  "
                                 + fmtBytes(bytes) + " written", bytes, 0);
-                        notifyProgress("Unpacking OpenHarmony",
+                        notifyProgress("Unpacking Arch Linux ARM",
                                 files + " files  ·  " + fmtBytes(bytes) + " written", 0, true, false);
                     });
-            for (String rel : QemuCommand.REQUIRED_IMAGE_FILES) {
-                if (!new File(result.root, rel).isFile()) {
-                    throw new IOException("Unpacked image is missing " + rel);
-                }
-            }
 
+            // 5. Move the unpacked root into place, then write the resolver and the marker.
             Setup.begin("extract", "Finishing installation…");
-            notifyProgress("Finishing installation", "Moving unpacked image into place…", 0, true, true);
-            File imageDir = ImageStore.imageDir(this);
-            ImageStore.deleteRecursively(imageDir);
-            if (!imageDir.mkdirs() && !imageDir.isDirectory()) {
-                throw new IOException("Cannot create image directory");
+            notifyProgress("Finishing installation", "Moving the unpacked rootfs into place…", 0, true, true);
+            File rootfs = fs.rootfsDir();
+            ArchRootfs.deleteRecursively(rootfs);
+            if (!fs.linuxDir().isDirectory() && !fs.linuxDir().mkdirs()) {
+                throw new IOException("Cannot create app storage directory");
             }
-            File finalRoot = new File(imageDir, result.root.getName());
-            if (!result.root.renameTo(finalRoot)) {
-                throw new IOException("Could not move the unpacked image into place");
+            if (!result.root.renameTo(rootfs)) {
+                throw new IOException("Could not move the unpacked rootfs into place");
             }
-            ImageStore.writeMarker(this, finalRoot, result.files, result.bytes);
+            fs.writeResolvConf();
+            fs.writeMarker(result.files, result.bytes);
 
-            // 5. Clean up temporary data. The marker is already valid, so cleanup
+            // 6. Clean up temporary data. The marker is already valid, so cleanup
             //    failures must not turn a successful install into an error.
-            ImageStore.deleteRecursively(staging);
+            ArchRootfs.deleteRecursively(staging);
             //noinspection ResultOfMethodCallIgnored
             part.delete();
-            Setup.done("OpenHarmony is installed and ready to boot.");
+            Setup.done("Arch Linux ARM is installed and ready.");
         } catch (InterruptedIOException e) {
             Setup.fail("Setup was interrupted. Tap Retry setup to continue; the partial download "
                     + "is kept when possible.");
         } catch (Throwable t) {
-            ImageStore.deleteRecursively(staging);
+            ArchRootfs.deleteRecursively(staging);
             String msg = t.getMessage();
             if (msg == null || msg.trim().isEmpty()) msg = t.getClass().getSimpleName();
             Setup.fail(msg);
@@ -238,24 +227,30 @@ public class SetupService extends Service {
         }
     }
 
-    private String fetchChecksumText() throws IOException {
-        IOException last = null;
-        for (int attempt = 0; attempt < 3; attempt++) {
+    /**
+     * Returns a mirror URL that serves the pinned tarball size. The upstream file is called
+     * "latest" and is replaced over time; when every mirror reports a different size the
+     * download is not started at all, so nobody spends 800 MB only to fail the SHA-256 check.
+     */
+    private String pickMirror() throws SetupException {
+        List<String> errors = new ArrayList<>();
+        long mismatch = -1;
+        for (String url : AmityConfig.ROOTFS_URLS) {
             try {
-                return Downloader.fetchText(AmityConfig.OHOS_SUMS_URL, 256 * 1024);
+                long size = Downloader.probeSize(url);
+                if (size < 0 || size == AmityConfig.ROOTFS_SIZE) return url;
+                mismatch = size;
+                errors.add(url + ": " + size + " bytes");
             } catch (IOException e) {
-                last = e;
-                if (attempt < 2) {
-                    try {
-                        Thread.sleep(1500L * (attempt + 1));
-                    } catch (InterruptedException ie) {
-                        Thread.currentThread().interrupt();
-                        throw new InterruptedIOException("Cancelled while fetching SHA256SUMS");
-                    }
-                }
+                errors.add(url + ": " + e.getMessage());
             }
         }
-        throw last == null ? new IOException("Could not fetch SHA256SUMS") : last;
+        if (mismatch > 0) {
+            throw new SetupException("The upstream Arch Linux ARM tarball has changed (the mirror "
+                    + "reports " + mismatch + " bytes; this build pins " + AmityConfig.ROOTFS_SIZE
+                    + "). For your safety the download was not started. Install a newer Amity build.");
+        }
+        throw new SetupException("Could not reach an Arch Linux ARM mirror: " + errors);
     }
 
     private static String fmtBytes(long bytes) {
@@ -277,5 +272,4 @@ public class SetupService extends Service {
     public IBinder onBind(Intent intent) {
         return null;
     }
-
 }

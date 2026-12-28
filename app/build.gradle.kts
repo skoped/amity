@@ -14,8 +14,8 @@ android {
         applicationId = "com.amity.app"
         minSdk = 28
         targetSdk = 36
-        versionCode = 10
-        versionName = "0.2.0-alpha.9"
+        versionCode = 11
+        versionName = "0.3.0-alpha.1"
         ndk {
             abiFilters += "arm64-v8a"
         }
@@ -37,10 +37,10 @@ android {
 
     packaging {
         jniLibs {
-            // QEMU is shipped as libqemu-system-aarch64.so so Android extracts it
-            // into nativeLibraryDir with an executable SELinux label.
+            // proot and its helper files are shipped as libproot.so, libproot-loader.so,
+            // libtalloc.so and libandroid-shmem.so so Android extracts them into
+            // nativeLibraryDir with the executable label proot needs to be launched.
             useLegacyPackaging = true
-            keepDebugSymbols += "**/libqemu-system-aarch64.so"
         }
     }
 

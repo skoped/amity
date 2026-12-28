@@ -21,7 +21,7 @@ public final class Downloader {
     }
 
     public static String fetchText(String url, int maxBytes) throws IOException {
-        HttpURLConnection c = open(url, 0, "text/plain");
+        HttpURLConnection c = open(url, null, "text/plain");
         try (InputStream in = c.getInputStream()) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buf = new byte[8192];
@@ -36,7 +36,38 @@ public final class Downloader {
         }
     }
 
-    private static HttpURLConnection open(String url, long rangeStart, String accept) throws IOException {
+    /**
+     * Asks the server how large the file at {@code url} is without downloading it: a one-byte
+     * ranged request, so redirects are followed and the server's own total is read. Returns -1
+     * when the server does not say. Used to detect that an upstream "latest" file was replaced
+     * before downloading hundreds of megabytes.
+     */
+    public static long probeSize(String url) throws IOException {
+        HttpURLConnection c = open(url, "bytes=0-0", "application/octet-stream");
+        try {
+            if (c.getResponseCode() == 206) {
+                String cr = c.getHeaderField("Content-Range"); // e.g. "bytes 0-0/829367415"
+                if (cr != null) {
+                    int slash = cr.lastIndexOf('/');
+                    if (slash >= 0) {
+                        try {
+                            return Long.parseLong(cr.substring(slash + 1).trim());
+                        } catch (NumberFormatException ignored) {
+                        }
+                    }
+                }
+                return -1;
+            }
+            // 200: the server ignored the range and is about to send the whole file, but its
+            // Content-Length is still the size. Close without reading the body.
+            long len = c.getContentLengthLong();
+            return len >= 0 ? len : -1;
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    private static HttpURLConnection open(String url, String range, String accept) throws IOException {
         String current = url;
         for (int hop = 0; hop < 8; hop++) {
             HttpURLConnection c = (HttpURLConnection) new URL(current).openConnection();
@@ -45,7 +76,7 @@ public final class Downloader {
             c.setReadTimeout(60_000);
             c.setRequestProperty("User-Agent", "Amity/" + AmityConfig.APP_VERSION + " (Android)");
             c.setRequestProperty("Accept", accept);
-            if (rangeStart > 0) c.setRequestProperty("Range", "bytes=" + rangeStart + "-");
+            if (range != null) c.setRequestProperty("Range", range);
             int code = c.getResponseCode();
             if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                 String loc = c.getHeaderField("Location");
@@ -71,7 +102,7 @@ public final class Downloader {
     }
 
     /**
-     * Downloads to {@code part}, appending from the existing byte count when GitHub honours Range.
+     * Downloads to {@code part}, appending from the existing byte count when the server honours Range.
      * Retries transient failures and resumes; the caller verifies the checksum afterwards.
      */
     public static void downloadResumable(String url, File part, long expectedSize, Progress progress)
@@ -92,7 +123,8 @@ public final class Downloader {
                 }
                 if (have == expectedSize) return;
 
-                HttpURLConnection c = open(url, have, "application/octet-stream");
+                HttpURLConnection c = open(url, have > 0 ? "bytes=" + have + "-" : null,
+                        "application/octet-stream");
                 try {
                     boolean append = c.getResponseCode() == 206 && have > 0;
                     long total = expectedSize > 0 ? expectedSize : -1;
@@ -126,7 +158,7 @@ public final class Downloader {
                             long now = System.currentTimeMillis();
                             if (now - lastReport > 250) {
                                 lastReport = now;
-                                progress.onProgress(done, total, "Downloading OpenHarmony image...");
+                                progress.onProgress(done, total, "Downloading...");
                             }
                         }
                         out.flush();

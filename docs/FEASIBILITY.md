@@ -1,128 +1,119 @@
-# Can OpenHarmony run natively on Android? Feasibility notes
+# Can Linux (Arch) run on Android? Feasibility notes
 
-*Last updated 27 December 2026, after the Droidmony demonstration.*
+*Last updated 28 December 2026, for Amity 0.3.0-alpha.1.*
 
-Short answer: **native execution from an ordinary Android app is not ruled out, but it is a
-syscall-shim runtime project of the same class as iDroid — not a toggle.** Amity's working
-deliverable today is a QEMU virtual machine with TCG software emulation. This document explains
-what would be needed for the native route and keeps the project's claims honest.
+Short answer: **the Arch Linux ARM userland runs today inside an ordinary unrooted Android app,
+natively, with no emulation — through proot.** That is what Amity 0.3.0 ships. A *booted* Linux
+distribution — its own kernel, systemd, drivers, a desktop — does not run as an ordinary app;
+that needs a flashed device port, a hardware-virtualised virtual machine, or (for userlands that
+do not speak the Linux ABI) a large syscall-shim runtime. This document explains where the line
+is and keeps the project's claims honest.
 
-For the full investigation (Droidmony, iDroid's design, every route and a staged plan), see
-[docs/NATIVE-ROUTES.md](NATIVE-ROUTES.md).
-How iDroid's layers map onto OpenHarmony, and the first probe (`native/ohgate/`), are in
-[docs/NATIVE-RUNTIME.md](NATIVE-RUNTIME.md).
+## What "native" means here
 
-## What "native" would mean
+Arch Linux ARM is built for arm64 Linux. Android's kernel is Linux. An app on an arm64 phone
+can therefore execute Arch's binaries directly on the phone's CPU: bash, coreutils, pacman,
+gcc, python, git are ordinary arm64 machine code making Linux system calls. No instruction is
+translated and no CPU is emulated.
 
-An installable app that runs OpenHarmony's own AArch64 binaries directly on the phone's CPU,
-on top of Android's Linux kernel, without a virtual machine or CPU emulation — no root, no
-flashing, no changes to Android. QEMU/TCG is emulation; this would not be.
+What an unprivileged app cannot do is `chroot` into a directory and become root. **proot**
+solves exactly that: it traces the guest's file-related system calls with `ptrace`, rewrites
+paths so `/` means the rootfs directory in app storage, and reports a fake uid/gid 0
+(`--root-id`). That is the same tool and recipe Termux's proot-distro uses, and it is the reason
+Amity needs no root, no flashing and no virtual machine.
 
-## Two different projects called iDroid
-
-Both come up whenever this question is asked, and they are not the same thing:
-
-- **iDroid (2010–2012)** booted Android on early iPhones using a bootloader exploit and a
-  ported Linux kernel. A per-device kernel and bootloader project; irrelevant here.
-- **iDroid (2026)**, [tiann/iDroid](https://github.com/tiann/iDroid), runs unmodified iOS
-  firmware userland **inside an ordinary Android app**, natively, with no root. Its shim,
-  `ikernel`, traps every guest system call with a `seccomp` filter, answers the ones Linux
-  does not provide (BSD syscalls, Mach IPC, IOKit, …), and lets the rest fall through to
-  Android's kernel.
-
-The 2026 iDroid is the relevant blueprint: it is the same idea the [Droidmony](#what-changed-in-december-2026)
-author described as "the HarmonyOS version of iDroid".
-
-## Why HarmonyOS / OpenHarmony can be approached this way
-
-- HarmonyOS NEXT userland is musl-based and issues **Linux syscalls**; its libc is a musl fork.
-- The HongMeng microkernel keeps **Linux ABI compatibility** through an ABI shim in the kernel
-  (Chen et al., OSDI 2024), which is why, as the Droidmony author put it, "the same retail
-  userland runs on Android's Linux kernel".
-- For ordinary apps, HarmonyOS and same-generation OpenHarmony are ABI-compatible; HongMeng's
-  native (non-Linux) syscalls are undocumented and reserved for system components.
-
-So the guest's code is AArch64 machine code making Linux system calls, and the phone's kernel
-is already Linux. **The shim only has to supply the difference.** That difference is not small:
-
-| Guest expects | Android app reality |
+| Piece | Reality on Android |
 | --- | --- |
-| HDF (OpenHarmony's driver framework) kernel devices | No HDF on Android — HDI layers must be re-implemented over Android APIs |
-| ashmem, OpenHarmony's flavour of binder | Android dropped ashmem for memfd; binder exists but OH's driver is modified |
-| access-token IDs, RTG scheduling, hilog devices | Not present; must be emulated or ignored in user space |
-| `/dev/*` nodes, `/proc`, `/sys` entries it creates | An app cannot write to `/`; paths must be rewritten into app storage |
-| `mount`, `chroot`, namespaces, setuid | SELinux forbids these for `untrusted_app` |
-| evdev input, DRM/GPU devices, ALSA | Hardware only through Android framework APIs or NDK |
-| RenderService on Vulkan/GLES (musl-linked) | `Surface` + bionic-linked `libEGL`/`libGLESv2`/`libvulkan.so`; needs a libhybris-style bridge for GPU |
+| Guest CPU instructions | Executed natively by the phone's CPU (no TCG, no QEMU) |
+| System calls | Android's Linux kernel, with file paths rewritten by proot |
+| Root | Faked inside the guest by `--root-id`; the real process stays an unprivileged Android app |
+| Kernel and drivers | Android's, not Linux's — the guest has no kernel of its own |
+| `/proc`, `/dev`, `/sys` | Android's view, bound into the guest (read-only for practical purposes) |
+| Boot, init | None. No PID 1, no systemd, no service manager |
+| Filesystem | Arch rootfs in app-private storage, plus whatever the user installs in it |
 
-None of that requires root — iDroid shows the sandbox tolerates the `seccomp`-trap mechanism
-and runs every guest process as a child of the app. But it does require a large pile of
-emulation code, binaries shipped in `lib/arm64/` (Android's W^X only allows execution from
-there), and the "stop restricting child processes" setting on Android 12+ for the guest's many
-processes.
+## What does not work under proot on Android
 
-## What changed in December 2026
+| A "real" Linux would want | What happens in Amity |
+| --- | --- |
+| systemd as PID 1, `systemctl`, boot targets | Not present and not startable as a guest init; commands run in one bash session each |
+| Kernel modules, drivers, `modprobe`, `dmesg` | Android's kernel is in charge; modules cannot be loaded |
+| Background daemons that outlive a command | Not supported — every command is a fresh proot session, and stdin is closed after it starts |
+| `mount`, namespaces, `chroot`, real `setuid` root | SELinux forbids them for an unprivileged app; proot only emulates the view |
+| GUI, display server, GPU via DRM | No display server or desktop; there is no DRM device for the app. Terminal commands only |
+| Audio (ALSA/PulseAudio) | No audio output is wired up |
+| Input devices, USB, Bluetooth, camera, modem | Not exposed; the app only gets what Android's framework and NDK allow |
+| `/proc` and `/sys` details | Show the phone's real values (Android kernel, phone hardware), so tools like `free` or `ip` may report the host |
+| 16 KB-page kernels | Arch Linux ARM binaries assume 4 KB pages; the home screen warns on larger page sizes and they are not supported |
+| Speed | proot intercepts every file-related system call, so package installs and builds are slower than on a PC — but far faster than emulation, because the CPU is native |
 
-- **9 Dec 2026:** tiann/iDroid (GPL-3.0) appears; iOS boots to its Home Screen in an Android
-  app. By 27 Dec it has ~22,000 stars and is at v0.12.0.
-- **26 Dec 2026:** NarYuki publishes `harmonyos-dumo`, a catalogue of retail HarmonyOS
-  5/6/7 firmware images and unpack tools.
-- **27 Dec 2026:** NarYuki demonstrates **Droidmony** — "HarmonyOS 7.0 on Android as an ordinary
-  app, no VM, no root… apart from a few system calls completely native… conceptually the
-  HarmonyOS version of iDroid" — and says open source is "probably tomorrow" (28 Dec). It uses
-  *retail HarmonyOS* userland, not OpenHarmony's open image, and its source was not public when
-  this was written.
+None of this is a bug in the wording above: it is what the architecture is. The app says so on
+the home screen (*What this is — and isn't*) and in the console banner.
 
-Amity has **not** implemented any of this. The research and a staged plan are in
-[docs/NATIVE-ROUTES.md](NATIVE-ROUTES.md).
+## What a *booted* Linux on the phone would take
 
-## What about hardware virtualization on newer phones?
+These are the routes that would give a real boot (own kernel, systemd, services, possibly a
+desktop). None of them is implemented in Amity.
 
-Android's Virtualization Framework (AVF) exposes `android.system.virtualmachine` (API 34+,
-`@SystemApi`) on devices with pKVM, Gunyah or GenieZone. A custom VM can run a guest OS with
-hardware-virtualized CPUs — no TCG slowdown. Limits for Amity:
+1. **A device port flashed to the phone** — postmarketOS, Droidian, Ubuntu Touch/Halium and
+   similar projects bring a mainline or Halium Linux kernel with the phone's drivers and a full
+   userland, replacing Android. That is a per-device system image, needs an unlocked bootloader
+   and a port for the exact phone model; it is not an app, and it is out of scope for Amity.
+2. **A hardware-virtualised virtual machine through Android's Virtualization Framework (AVF)** —
+   `android.system.virtualmachine` (API 34+) exists on devices with pKVM, Gunyah or GenieZone
+   and can run a real arm64 Linux kernel with virtualized CPUs (no TCG slowdown) and virtio
+   devices. Limits: it is a system API that third-party apps need adb-granted permissions for
+   (`MANAGE_VIRTUAL_MACHINE`, `USE_CUSTOM_VIRTUAL_MACHINE`), availability and backends differ
+   by device, and it is still a virtual machine — no phone GPU, modem or camera passthrough, and
+   display, input and audio would have to be bridged to the app. The most realistic "full Linux
+   boot inside an app" route, but a separate project.
+3. **A root-based container** — with a rooted phone, tools like Linux Deploy-style chroots can
+   mount a rootfs and run systemd for real. Amity's premise is no root, no changes to Android,
+   so this is not its model.
+4. **A syscall-shim runtime (iDroid-style)** — what is needed when the guest userland does *not*
+   speak the host kernel's ABI: the 2026 [iDroid](https://github.com/tiann/iDroid) project runs
+   iOS userland in an Android app by trapping every guest system call with `seccomp` and
+   answering in userspace; in December 2026 a developer demonstrated the same idea for retail
+   HarmonyOS 7 ("Droidmony"). Amity's OpenHarmony-era work (alpha.7–alpha.9: `ohgate`,
+   `ohshim`) was an early step of that kind. For Arch none of it is needed: Arch already makes
+   Linux system calls, which is exactly what Android's kernel provides.
 
-- the API is a system API; third-party apps need `MANAGE_VIRTUAL_MACHINE` and
-  `USE_CUSTOM_VIRTUAL_MACHINE`, which can be granted for development with `adb shell pm grant`;
-- it exists only on AVF-capable devices (mandatory for phones launching with Android 15+), and
-  backends differ by SoC;
-- it is still a virtual machine with a fixed virtual device set — not the phone's own GPU,
-  modem or camera, and not "native".
+### A note on the OpenHarmony route (history)
 
-It is a worthwhile **faster-VM** route (route B in NATIVE-ROUTES.md), not a native one.
-
-## What a real native path would require
-
-1. **Syscall-shim runtime in the app** (Droidmony/iDroid-style, route C) — the subject of
-   NATIVE-ROUTES.md. Large, iDroid-class effort; needs a physical arm64 phone to develop and
-   test; depends on bridging HDF/HDI hardware to Android APIs and on GPU bridging.
-2. **Full device port flashed to the phone** (route D) — OpenHarmony kernel + HDF drivers + HALs
-   for one specific phone, replacing Android. This is how OpenHarmony reaches new hardware
-   (e.g. Oniro on Volla X23/Plinius via Halium + libhybris). Not an app; needs an unlocked
-   bootloader; one device at a time.
-3. **OEM / hypervisor integration** — a vendor shipping OpenHarmony as a guest with display,
-   input and audio passthrough. Requires vendor cooperation.
+Amity alpha.1–alpha.9 tried to bring OpenHarmony to Android: first as a QEMU/TCG virtual
+machine (slow, no GPU acceleration, desktop never reached on a phone), then as a native
+syscall-shim prototype (individual OpenHarmony programs with `ohshim`, two crashes found and
+fixed on the way, desktop still far off). On 28 December 2026 the project owner decided to drop
+HarmonyOS entirely in favour of a working Linux distribution, preferably Arch, terminal-first.
+Alpha.9 (`v0.2.0-alpha.9`) is the last build of that route; 0.3.0-alpha.1 removes the QEMU VM,
+`ohgate`, `ohshim`, the OpenHarmony image download and the VNC client.
 
 ## What Amity does instead
 
-- **Today:** a QEMU VM using TCG. The app downloads the real, pinned OpenHarmony image from
-  GitHub, verifies it on the device, and boots it with a bundled QEMU 11.1.3 arm64 engine.
-  Installable, no root or flashing, and honest about being emulation.
-- **Performance reality:** TCG is slow. Upstream's own ohos-qemu README asks for KVM and says
-  TCG is too slow for a reliable standard-system boot. Android apps cannot use KVM, so Amity is
-  TCG-only on every device today.
-- **Next:** real-device verification of the alpha; then watch for Droidmony's source and audit
-  it; then a native-runtime spike (loader + seccomp gate on a real phone) as described in
-  NATIVE-ROUTES.md; AVF as a faster-VM experiment in parallel.
+- **Today (0.3.0-alpha.1):** downloads the official pinned Arch Linux ARM aarch64 rootfs from
+  Arch Linux ARM mirrors, verifies it on the device, unpacks it into app-private storage and
+  runs commands in it through a bundled Termux proot. Installable, no root, no flashing, no
+  emulation — and honest about not being a booted system.
+- **What works today inside the console:** bash command lines with pipes, redirection and
+  variables; coreutils; `pacman` package management; installing and using userland tools such
+  as git, python, compilers and network clients; non-interactive scripts written as one line.
+- **What is still missing:** a persistent terminal session (each command is a fresh proot run;
+  Amity only remembers `cd`); interactive full-screen programs (stdin is closed); background
+  jobs; long-running commands beyond the 120 s timeout (900 s for lines containing `pacman`);
+  a desktop, display server or audio; a package-browsing UI.
+- **Next steps that fit this route:** a persistent pseudo-terminal session, configurable or
+  lifted timeouts with a stop button, background sessions, an X/VNC desktop option, audio
+  bridging, and 16 KB page-size support if Arch Linux ARM adopts it.
 
 ## Bottom line
 
-| Approach | Native speed | Works from an APK today | Status |
-| --- | --- | --- | --- |
-| QEMU + TCG in-app (Amity) | No (emulated) | **Yes**, any arm64 Android 9+ | Implemented, developer preview, not yet device-verified |
-| Hardware-virtualized VM (AVF) | Virtualized CPU — no TCG | Only with an adb-granted permission on AVF-capable devices | Research |
-| Syscall-shim runtime (Droidmony / iDroid-style) | **Yes** | Demonstrated for retail HarmonyOS 7.0; source not yet public | Research; Amity has not built it |
-| Full OpenHarmony device port (flashed) | Yes | No — replaces Android, per-device | Out of scope for an app |
-| HAP app runtime (HOA-style) | Yes, HAP apps only | Yes | Not the OpenHarmony system |
+| Approach | Native CPU | Boots systemd / own kernel | Works from an APK today | Status in Amity |
+| --- | --- | --- | --- | --- |
+| proot userland (Amity, Termux, proot-distro) | **Yes** (no emulation) | No — Android's kernel, no systemd | **Yes**, any arm64 Android 9+ | **Implemented** in 0.3.0-alpha.1; phone run pending |
+| Root-based chroot (Linux Deploy-style) | Yes | No own kernel; systemd possible as real root | Only on rooted phones | Not Amity's model |
+| Hardware-virtualised VM (AVF) | Virtualized CPUs | Yes, a real Linux guest kernel (virtual devices only) | Only with adb-granted permission on AVF-capable devices | Research; separate project |
+| Flashed device port (postmarketOS, Droidian, Ubuntu Touch) | Yes | Yes | No — replaces Android; needs an unlocked bootloader and a port for the phone | Out of scope for an app |
+| Syscall-shim runtime (iDroid-style) | Yes | Partial, re-implemented in userspace | Demonstrated for iOS and HarmonyOS userlands | Not needed for Arch |
 
-Amity labels what it ships accurately: **QEMU VM / TCG · NOT NATIVE**.
+Amity labels what it ships accurately: **Arch Linux ARM userland, native CPU, proot, no VM,
+no root, no systemd.**

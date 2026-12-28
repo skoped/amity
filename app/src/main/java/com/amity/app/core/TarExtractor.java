@@ -12,10 +12,11 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 
-/** Safe .tar.gz extraction for the pinned OpenHarmony QEMU package. */
+/** Safe .tar.gz extraction for the pinned Arch Linux ARM rootfs. */
 public final class TarExtractor {
     private TarExtractor() {}
 
@@ -35,10 +36,19 @@ public final class TarExtractor {
         }
     }
 
+    /**
+     * Extracts {@code archive} into the empty directory {@code dest}. Directory traversal
+     * ('..' entries), symlinks that would leave {@code dest} and hard links to missing or
+     * outside files are rejected. Absolute symlink targets (for example etc/resolv.conf ->
+     * /run/systemd/resolve/resolv.conf) are treated as guest-root paths and must resolve
+     * inside {@code dest}. Execute bits from the archive are applied to regular files,
+     * because Android's kernel checks them when proot runs the guest programs.
+     */
     public static Result extract(File archive, File dest, Progress progress) throws IOException {
-        if (dest.exists()) ImageStore.deleteRecursively(dest);
+        ArchRootfs.deleteRecursively(dest);
         if (!dest.mkdirs() && !dest.isDirectory()) throw new IOException("Cannot create " + dest);
-        String destCanon = dest.getCanonicalPath() + File.separator;
+        String destCanon = dest.getCanonicalPath();
+        String destPrefix = destCanon + File.separator;
 
         long files = 0;
         long bytes = 0;
@@ -54,7 +64,7 @@ public final class TarExtractor {
                 if (name.isEmpty() || name.equals(".")) continue;
                 File target = new File(dest, name);
                 String canon = target.getCanonicalPath();
-                if (!canon.startsWith(destCanon)) {
+                if (!canon.startsWith(destPrefix)) {
                     throw new IOException("Archive entry escapes destination: " + e.getName());
                 }
                 if (e.isDirectory()) {
@@ -70,8 +80,10 @@ public final class TarExtractor {
                 if (e.isSymbolicLink()) {
                     String link = e.getLinkName();
                     if (link == null || link.isEmpty()) continue;
-                    File resolved = new File(parent, link).getCanonicalFile();
-                    if (!resolved.getPath().startsWith(destCanon) && !resolved.getPath().equals(dest.getCanonicalPath())) {
+                    // An absolute target is a path inside the guest root (= dest), not on the host.
+                    File resolved = (link.startsWith("/") ? new File(dest, link.substring(1))
+                            : new File(parent, link)).getCanonicalFile();
+                    if (!inside(resolved, destCanon, destPrefix)) {
                         throw new IOException("Symlink escapes destination: " + e.getName());
                     }
                     //noinspection ResultOfMethodCallIgnored
@@ -79,31 +91,43 @@ public final class TarExtractor {
                     try {
                         Files.createSymbolicLink(target.toPath(), new File(link).toPath());
                     } catch (UnsupportedOperationException | IOException ex) {
-                        // No symlinks are needed to boot; skip unusual link entries safely.
+                        // File systems without symlink support cannot host a Linux root anyway;
+                        // skip unusual link entries safely instead of aborting the extraction.
                     }
                     continue;
                 }
                 if (e.isLink()) {
                     String link = normalize(e.getLinkName());
                     if (link.isEmpty()) continue;
-                    File source = new File(dest, link);
-                    String sourceCanon = source.getCanonicalPath();
-                    if (!sourceCanon.startsWith(destCanon) || !source.isFile()) continue;
+                    // normalize() rejects '..' and strips leading slashes, so the target is a plain
+                    // path relative to dest. It is checked without following symlinks: the official
+                    // tarball has no hard links to symlinks, but other tarballs might.
+                    Path src = new File(dest, link).toPath();
+                    Path dst = target.toPath();
+                    boolean isLink = Files.isSymbolicLink(src);
+                    if (!isLink && !Files.isRegularFile(src, LinkOption.NOFOLLOW_LINKS)) {
+                        throw new IOException("Hard link target is missing: " + e.getName()
+                                + " -> " + e.getLinkName());
+                    }
                     //noinspection ResultOfMethodCallIgnored
                     target.delete();
                     try {
-                        Path src = source.toPath();
-                        Path dst = target.toPath();
                         try {
                             Files.createLink(dst, src);
                         } catch (UnsupportedOperationException | IOException ex) {
-                            Files.copy(src, dst, StandardCopyOption.REPLACE_EXISTING);
+                            // Fall back to a copy when the file system refuses hard links.
+                            if (isLink) {
+                                Files.copy(src, dst, StandardCopyOption.REPLACE_EXISTING, LinkOption.NOFOLLOW_LINKS);
+                            } else {
+                                Files.copy(src, dst, StandardCopyOption.REPLACE_EXISTING);
+                            }
                         }
                     } catch (IOException ex) {
                         throw new IOException("Cannot create hard link " + e.getName(), ex);
                     }
                     continue;
                 }
+                if (!e.isFile()) continue; // device nodes, fifos: none exist in the official rootfs
                 long remaining = e.getSize();
                 try (OutputStream out = new FileOutputStream(target)) {
                     while (remaining > 0) {
@@ -115,6 +139,12 @@ public final class TarExtractor {
                         bytes += n;
                     }
                 }
+                // Android's kernel enforces the execute bit when proot execs a guest program,
+                // and Java creates files without it, so copy it from the archive entry.
+                if ((e.getMode() & 0111) != 0) {
+                    //noinspection ResultOfMethodCallIgnored
+                    target.setExecutable(true, false);
+                }
                 files++;
                 long now = System.currentTimeMillis();
                 if (progress != null && now - lastReport > 300) {
@@ -123,9 +153,14 @@ public final class TarExtractor {
                 }
             }
         }
-        File root = pickRoot(dest);
-        if (root == null) throw new IOException("Archive did not contain a usable OpenHarmony image");
+        File root = ArchRootfs.pickRoot(dest);
+        if (root == null) throw new IOException("Archive did not contain a usable Arch Linux ARM root");
         return new Result(root, files, bytes);
+    }
+
+    private static boolean inside(File resolved, String destCanon, String destPrefix) throws IOException {
+        String p = resolved.getCanonicalPath();
+        return p.equals(destCanon) || p.startsWith(destPrefix);
     }
 
     private static String normalize(String raw) throws IOException {
@@ -138,26 +173,5 @@ public final class TarExtractor {
             if (part.equals("..")) throw new IOException("Archive entry contains '..': " + raw);
         }
         return s;
-    }
-
-    static File pickRoot(File dest) {
-        File[] kids = dest.listFiles();
-        if (kids == null) return null;
-        File best = null;
-        int bestScore = -1;
-        for (File k : kids) {
-            if (!k.isDirectory()) continue;
-            int score = 0;
-            for (String rel : QemuCommand.REQUIRED_IMAGE_FILES) {
-                if (new File(k, rel).isFile()) score++;
-            }
-            if (new File(k, "launch").isDirectory()) score++;
-            if (score > bestScore || (score == bestScore && best != null
-                    && k.getName().compareTo(best.getName()) < 0)) {
-                best = k;
-                bestScore = score;
-            }
-        }
-        return best;
     }
 }

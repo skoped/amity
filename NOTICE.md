@@ -5,51 +5,56 @@ GNU General Public License as published by the Free Software Foundation, either 
 of the License, or (at your option) any later version. See [LICENSE](LICENSE).
 
 Amity is an independent project. It is not affiliated with, sponsored or endorsed by the
-OpenHarmony project, the QEMU project, or the authors of Qemu_Android or ohos-qemu.
+Arch Linux project, Arch Linux ARM, the Termux project, the proot developers, STMicroelectronics,
+the Samba team, or Google/Android.
 
 ## Bundled inside the Amity APK
 
-### QEMU 11.1.3 for Android arm64 (the "engine")
+### proot 5.1.107.106 and its runtime libraries (from the Termux repository)
 
-- **Upstream:** [Qemu_Android](https://github.com/OakHerculesTurkey/Qemu_Android) release
-  `v0.2.1`, asset `qemu-11.1.3-android-arm64-v8a.tar.gz`.
-- **Files bundled, unmodified:**
-  - `lib/arm64-v8a/libqemu-system-aarch64.so` — QEMU's `qemu-system-aarch64` built for Android
-    arm64-v8a. It is named `.so` only so that Android extracts it from the APK into the app's
-    `nativeLibraryDir`, where it can be executed; it is an executable, not a library loaded
-    into the app process.
-  - `assets/qemu/keymaps/*` — 34 QEMU keymap tables (`en-us` and the full upstream set).
-- **How it gets there:** [`scripts/fetch-engine.sh`](scripts/fetch-engine.sh) downloads the
-  release at build time and checks its SHA-256
-  (`d0cb12a06a2481b674e229c7d12f32eb8d776fca5b79e3fc47ff2ce97c2d29cf`). The binary is **not**
-  committed to this repository; every build fetches it from the upstream release.
-- **License:** GPL-2.0-or-later. QEMU itself is GPL-2.0. The engine statically links other
-  free-software libraries (among them GLib, pixman, libslirp, EDK2 and SeaBIOS) under their
-  own licenses; the Qemu_Android repository contains the build script, patches and notes that
-  describe the build.
-- **Corresponding source:** the Qemu_Android repository at tag `v0.2.1` (its `build.sh`,
-  `scripts/`, `patches/` and `cross/`), together with the QEMU and dependency sources they
-  fetch. QEMU source releases are at <https://www.qemu.org/>.
-- **Trademark:** "QEMU" is a trademark of Fabrice Bellard. Neither Qemu_Android nor Amity is
-  an official part of the QEMU project.
+Amity executes and links against four prebuilt arm64 binaries taken unmodified from three
+packages in the Termux main repository:
 
-### Java sources adapted from Qemu_Android
+| File in the APK | Upstream package | Member extracted | Size | License |
+| --- | --- | --- | --- | --- |
+| `lib/arm64-v8a/libproot.so` | `proot_5.1.107.106_aarch64.deb` | `bin/proot` | 315,792 B | GPL-2.0-or-later |
+| `lib/arm64-v8a/libproot-loader.so` | same package | `libexec/proot/loader` | 18,160 B | GPL-2.0-or-later |
+| `lib/arm64-v8a/libtalloc.so` | `libtalloc_2.6.0_aarch64.deb` | `lib/libtalloc.so.2.6.0` | 34,096 B | LGPL-3.0-or-later |
+| `lib/arm64-v8a/libandroid-shmem.so` | `libandroid-shmem_0.7_aarch64.deb` | `lib/libandroid-shmem.so` | 14,432 B | 3-clause BSD-style |
 
-The following Amity source files are adapted from the Android app in Qemu_Android
-(`android-app/app/src/main/java/com/oakherculesturkey/qemu/`). They are modified for Amity:
-renamed packages, different embedding (no AndroidX), bug fixes (VNC connection teardown and
-cut-text handling, download recovery) and extra input hooks (extra-keys row, touchpad toggle).
-
-| Amity file | Adapted from (Qemu_Android v0.2.1) | License |
-| --- | --- | --- |
-| `app/src/main/java/com/amity/app/vnc/RfbClient.java` | `core/RfbClient.java` | GPL-2.0-or-later |
-| `app/src/main/java/com/amity/app/vnc/Keysyms.java` | `core/Keysyms.java` | GPL-2.0-or-later |
-| `app/src/main/java/com/amity/app/vnc/Modifiers.java` | `core/Modifiers.java` | GPL-2.0-or-later |
-| `app/src/main/java/com/amity/app/ui/VncView.java` | `VncView.java` | GPL-2.0-or-later |
-| `app/src/main/java/com/amity/app/LocalConn.java` | `LocalConn.java` | GPL-2.0-or-later |
-
-The adapted files remain under GPL-2.0-or-later and carry a header saying so. Everything else
-in this repository (Amity's own code) is GPL-2.0-or-later as well.
+- **Where they come from:** `https://packages-cf.termux.dev/apt/termux-main/pool/main/` —
+  `p/proot/proot_5.1.107.106_aarch64.deb` (SHA-256
+  `0ac16044ed235e085e9f18ad834ae96220ef46d60a81449b60a65aa18de7c5fa`),
+  `libt/libtalloc/libtalloc_2.6.0_aarch64.deb` (SHA-256
+  `9e1a28ccd53d96cf3f45ee51275f006f642cada4ee551dc38a1a96d4978d753d`) and
+  `liba/libandroid-shmem/libandroid-shmem_0.7_aarch64.deb` (SHA-256
+  `0da3a24d558b93c92bcf8d611e0826a99ff96e396b148e6cdf33b47c47c57ff6`).
+- **How they get there:** [`scripts/fetch-proot.sh`](scripts/fetch-proot.sh) downloads the three
+  packages at build time, verifies those SHA-256 values, extracts only the members listed above
+  and installs them under `lib*.so` names, because Android only extracts files named `lib*.so`
+  from an APK into the app's `nativeLibraryDir` (the one place an app may execute files from).
+  The binaries are **not** committed to this repository. The same hashes are pinned in
+  `AmityConfig.java`.
+- **proot:** a user-space implementation of `chroot`/`mount --bind` based on `ptrace`, originally
+  by STMicroelectronics (Cédric Vincent and contributors); the Termux fork is maintained at
+  <https://github.com/termux/proot>. Licence: GPL-2.0-or-later. Amity runs `libproot.so` as a
+  separate process, not linked into the app. **Corresponding source:** the Termux proot
+  repository (<https://github.com/termux/proot>) and its build recipe in the Termux packages
+  repository (<https://github.com/termux/termux-packages>).
+- **libtalloc 2.6.0:** the Samba talloc memory allocator, <https://talloc.samba.org>. Licence:
+  LGPL-3.0-or-later. It is used unmodified as a separate shared library that proot loads at
+  run time. Source: the Samba project releases at <https://www.samba.org/> and the Termux
+  package build.
+- **libandroid-shmem 0.7:** System V shared-memory emulation on Android (for `shmget`, `shmat`,
+  `shmdt`, `shmctl`), <https://github.com/termux/libandroid-shmem>, based on earlier work at
+  <https://github.com/pelya/android-shmem>. Copyright (c) 2013, Sergii Pylypenko; Copyright
+  (c) 2017, Fredrik Fornwall; all rights reserved. It is distributed under a 3-clause BSD-style
+  licence: redistribution of source and binary forms is permitted provided the copyright notice,
+  the conditions and the disclaimer are retained, and the names of the organisation or its
+  contributors are not used to endorse derived products without prior written permission. The
+  full text is in the upstream `LICENSE` file.
+- The packages' Debian control metadata carries no licence field; the licences above are those
+  stated by the upstream projects.
 
 ### Java libraries packaged in the APK
 
@@ -71,21 +76,30 @@ redistributed in the APK.
 
 ## Downloaded on the device at runtime (not part of the APK)
 
-### OpenHarmony QEMU image
+### Arch Linux ARM aarch64 rootfs
 
-- **Upstream:** [harmony-contrib/ohos-qemu](https://github.com/harmony-contrib/ohos-qemu) release
-  `v20261213`, asset `openharmony-qemu-arm64-arm64_virt-phone.tar.gz`
-  (1,137,629,525 bytes, SHA-256
-  `8845bc4b98548f85e9778890911c2295abdb3cec0ff3c51aa24d27038aeb87c6`).
-- **What Amity does with it:** downloads it on request from the upstream GitHub release, checks
-  the release's `SHA256SUMS` and the pinned hash above, unpacks it into the app's private
-  storage, and does not modify it.
-- **License:** the image is a build of OpenHarmony (Apache-2.0) and other components; each
-  component keeps its own license. The ohos-qemu packaging repository is MIT-licensed. See
-  upstream for details.
-- Amity does not redistribute this image. The URL, size and hash are pinned in
+- **Upstream:** the official Arch Linux ARM generic armv8 (aarch64) root filesystem tarball
+  `ArchLinuxARM-aarch64-latest.tar.gz` from <https://archlinuxarm.org/platforms/armv8/generic>.
+  This build pins the "latest" file of 5 August 2026: **829,367,415 bytes**, SHA-256
+  `42a4eeaa038994ffd31fa173256ef2f0ef511358eeb41b9ea1f8626391b9b319`.
+- **Mirrors used:** `https://mi.us.mirror.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz`
+  and `https://fl.us.mirror.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz` (HTTPS only;
+  archlinuxarm.org's `os.` redirector leads to plain-HTTP mirrors, which Amity does not use).
+- **What Amity does with it:** on request it asks a mirror for the file size, refuses to
+  download if the file no longer has the pinned size, downloads it into app-private storage,
+  checks the pinned SHA-256, unpacks it (about 2 GB) unmodified, replaces `etc/resolv.conf` with
+  a plain file containing the public resolvers 8.8.8.8 and 8.8.4.4, and writes an
+  `.amity-rootfs` marker. Packages installed later with `pacman` come from the repositories
+  configured in the rootfs's own `etc/pacman.conf` (Arch Linux ARM's official mirrors).
+- **Licences:** the rootfs is a collection of free-software packages, each under its own licence
+  (for example bash GPL-3.0-or-later, pacman GPL-2.0-or-later, glibc LGPL-2.1-or-later, coreutils
+  GPL-3.0-or-later). Arch Linux ARM also distributes a GPL-2.0 tarball of source packages at
+  its mirrors; package licences are recorded in `/usr/share/licenses` and in pacman's package
+  metadata inside the rootfs. See <https://archlinuxarm.org> for details.
+- Amity does not redistribute this rootfs. The URL, size and hash are pinned in
   [`AmityConfig.java`](app/src/main/java/com/amity/app/core/AmityConfig.java).
 
 ## Trademarks
 
-OpenHarmony, Android, QEMU and all other names are the property of their respective owners.
+Arch Linux, Arch Linux ARM, Termux, Android, Linux and all other names are the property of their
+respective owners. Amity is not affiliated with or endorsed by any of them.

@@ -19,10 +19,10 @@ public class TroubleshootingLogTest {
 
     @Test
     public void resultListsVerdictExitCodeAndOutput() {
-        String s = TroubleshootingLog.result("WORKS", 0, "ohshim: ok\r\nhello from OpenHarmony musl\r\n");
-        assertTrue(s.contains("verdict: WORKS"));
+        String s = TroubleshootingLog.result("OK", 0, "proot: started\r\nNAME=\"Arch Linux ARM\"\r\n");
+        assertTrue(s.contains("verdict: OK"));
         assertTrue(s.contains("exit code: 0"));
-        assertTrue(s.contains("--- output ---\nohshim: ok\nhello from OpenHarmony musl"));
+        assertTrue(s.contains("--- output ---\nproot: started\nNAME=\"Arch Linux ARM\""));
         assertFalse(s.contains("\r"));
 
         String notRun = TroubleshootingLog.result(null, -1, "");
@@ -37,12 +37,12 @@ public class TroubleshootingLogTest {
                 TroubleshootingLog.section("Device", "Device: test"),
                 "",
                 null,
-                TroubleshootingLog.section("QEMU virtual machine", "(none)"));
+                TroubleshootingLog.section("Last console command", "(none)"));
         assertTrue(log.startsWith("Amity troubleshooting log\nApp: 0.2.0-alpha.4 (versionCode 5)\nGenerated: "));
         assertTrue(log.contains(" UTC\n"));
         assertTrue(log.contains("Nothing in this file is uploaded"));
         assertTrue(log.contains("== Device ==\nDevice: test"));
-        assertTrue(log.contains("== QEMU virtual machine ==\n(none)"));
+        assertTrue(log.contains("== Last console command ==\n(none)"));
         assertTrue(log.trim().endsWith("-- end of log --"));
         assertEquals(-1, log.indexOf("== null =="));
     }

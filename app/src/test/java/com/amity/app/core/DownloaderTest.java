@@ -196,14 +196,59 @@ public class DownloaderTest {
     }
 
     @Test
-    public void pinnedConstantsMatchTheReleaseChecksumFormat() {
-        assertEquals("8845bc4b98548f85e9778890911c2295abdb3cec0ff3c51aa24d27038aeb87c6",
-                Downloader.checksumFor("8845bc4b98548f85e9778890911c2295abdb3cec0ff3c51aa24d27038aeb87c6  "
-                        + "openharmony-qemu-arm64-arm64_virt-phone.tar.gz\n", AmityConfig.OHOS_ASSET));
-        assertTrue(AmityConfig.OHOS_ASSET_URL.startsWith("https://github.com/harmony-contrib/ohos-qemu/releases/download/"));
-        assertTrue(AmityConfig.OHOS_ASSET_URL.endsWith("/" + AmityConfig.OHOS_ASSET));
-        assertTrue(AmityConfig.ENGINE_URL.startsWith("https://github.com/OakHerculesTurkey/Qemu_Android/releases/download/"));
+    public void pinnedConstantsAreWellFormed() {
+        assertEquals("ArchLinuxARM-aarch64-latest.tar.gz", AmityConfig.ROOTFS_ASSET);
+        assertTrue(AmityConfig.ROOTFS_URLS.length >= 2);
+        for (String url : AmityConfig.ROOTFS_URLS) {
+            // Cleartext is blocked in the app, so every mirror must be HTTPS.
+            assertTrue(url, url.startsWith("https://"));
+            assertTrue(url, url.endsWith("/" + AmityConfig.ROOTFS_ASSET));
+        }
+        assertTrue(AmityConfig.ROOTFS_SIZE > 500_000_000L);
+        assertTrue(AmityConfig.ROOTFS_SHA256.matches("[0-9a-f]{64}"));
+        assertTrue(AmityConfig.PROOT_DEB_SHA256.matches("[0-9a-f]{64}"));
+        assertTrue(AmityConfig.TALLOC_DEB_SHA256.matches("[0-9a-f]{64}"));
+        assertTrue(AmityConfig.SHMEM_DEB_SHA256.matches("[0-9a-f]{64}"));
+        assertTrue(AmityConfig.PROOT_DEB_PATH.startsWith("p/proot/proot_"));
+        assertTrue(AmityConfig.PROOT_DEB_PATH.contains(AmityConfig.PROOT_VERSION));
+        assertTrue(AmityConfig.PROOT_DEB_PATH.endsWith("_aarch64.deb"));
+        assertTrue(AmityConfig.TALLOC_DEB_PATH.endsWith("_aarch64.deb"));
+        assertTrue(AmityConfig.SHMEM_DEB_PATH.endsWith("_aarch64.deb"));
+        assertTrue(AmityConfig.TERMUX_POOL_URL.startsWith("https://"));
         assertTrue(AmityConfig.MIN_FREE_BYTES >= 6L * 1024 * 1024 * 1024);
+    }
+
+    @Test
+    public void probeSizeReadsTheTotalFromAContentRangeResponse() throws Exception {
+        final String[] seenRange = new String[1];
+        String base = serve((req, resp) -> {
+            seenRange[0] = req.header("Range");
+            if ("bytes=0-0".equals(req.header("Range"))) {
+                resp.header("Content-Range", "bytes 0-0/829367415");
+                resp.send(206, new byte[]{42});
+            } else {
+                resp.send(400, null);
+            }
+        });
+        long size = Downloader.probeSize(base + "/os/ArchLinuxARM-aarch64-latest.tar.gz");
+        assertEquals(829367415L, size);
+        assertEquals("bytes=0-0", seenRange[0]);
+    }
+
+    @Test
+    public void probeSizeFallsBackToContentLengthWhenRangeIsIgnored() throws Exception {
+        final byte[] data = payload(4321);
+        String base = serve((req, resp) -> resp.send(200, data));
+        assertEquals(4321L, Downloader.probeSize(base + "/os/ArchLinuxARM-aarch64-latest.tar.gz"));
+    }
+
+    @Test
+    public void probeSizeReportsMinusOneWhenTheServerSaysNothing() throws Exception {
+        String base = serve((req, resp) -> {
+            resp.header("Content-Range", "bytes 0-0/*");
+            resp.send(206, new byte[]{1});
+        });
+        assertEquals(-1L, Downloader.probeSize(base + "/os/unknown-size"));
     }
 
     @Test
