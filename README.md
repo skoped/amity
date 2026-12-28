@@ -10,16 +10,19 @@ QEMU engine.
 > generic `virt` ARM64 machine and OpenHarmony boots inside it. No root, no flashing, no
 > changes to Android.
 
-**Status:** `0.2.0-alpha.2` — early developer preview. New in this alpha: a **syscall gate check**
-on the home screen, which runs a small research probe inside Amity's own app sandbox to test
-whether Android permits the syscall-shim mechanism behind the native-execution research (see
-[docs/NATIVE-RUNTIME.md](docs/NATIVE-RUNTIME.md)). `0.2.0-alpha.2` also fixes a startup crash
-that stopped `0.1.0-alpha.1` and `0.2.0-alpha.1` from opening at all: `getWindow().getInsetsController()`
-was called in `onCreate` before `setContentView()`, so the window's decor view did not exist yet
-(`NullPointerException` on Android 11+). The APK builds, its unit tests pass, and the app now
-launches and renders its home screen on an Android 15 emulator; it has not been **run on a
-physical arm64 phone** by the maintainers, and neither has the VM. The upstream image does not
-claim to be boot-tested either (details below).
+**Status:** `0.2.0-alpha.3` — early developer preview. `0.2.0-alpha.3` fixes the gate probe's
+final trap count: the guest code section holds four syscalls, but `ohgate.c` expected five traps,
+so on a physical arm64 phone (user report, 28 December 2026) the probe installed the gate,
+trapped and forwarded every guest syscall, and still reported `FAILED`. `0.2.0-alpha.2` fixed a
+startup crash that stopped `0.1.0-alpha.1` and `0.2.0-alpha.1` from opening at all
+(`getWindow().getInsetsController()` was called in `onCreate` before `setContentView()`, so the
+window's decor view did not exist yet — a `NullPointerException` on Android 11+). New in
+0.2.0-alpha.1: a **syscall gate check** on the home screen, which runs a small research probe
+inside Amity's own app sandbox to test whether Android permits the syscall-shim mechanism behind
+the native-execution research (see [docs/NATIVE-RUNTIME.md](docs/NATIVE-RUNTIME.md)). On the
+user's arm64 phone the bundled QEMU VM boots as far as the OpenHarmony splash screen; the
+maintainers have not run the app, the probe or the VM on arm64 hardware themselves. The
+upstream image does not claim to be boot-tested either (details below).
 
 ---
 
@@ -59,9 +62,9 @@ QEMU is a real, executed Linux binary; the guest CPU is emulated by QEMU's TCG i
 | JVM unit tests (`./gradlew testDebugUnitTest`) | **35 / 35 pass** — downloader resume, retry, HTTP 416 recovery, checksum parsing; tar extraction safety (traversal, escaping symlinks, long names, hard links); QEMU argv, drive order, kernel cmdline; RFB 3.3/3.8 client sessions; modifier-key state; gate-check verdicts (ALL OK line, refused, killed by SIGSYS, missing probe, output cap) |
 | Debug and release APK build | **Pass**; release APK is signed with the Android debug key (see below) |
 | APK content | Verified: probe (`lib/arm64-v8a/libohgate.so`) and engine binary present, 34 keymaps, `extractNativeLibs=true`, arm64-v8a only, expected permissions and foreground-service types |
-| App launch and home screen | **Pass on an Android 15 (API 35) x86_64 emulator** with ARM translation: the fixed build launches, renders the home screen and stays running. That emulator run is how the startup crash in `0.1.0-alpha.1` / `0.2.0-alpha.1` was found and confirmed fixed. **Not yet seen on a physical phone** |
-| Gate check result | **Not verified on arm64 hardware.** On the x86_64 emulator the card runs and reports correctly, but the arm64 probe is executed through ARM translation and dies inside the translator (exit 139, no output), which says nothing about a real phone. On a phone the expected result is *Gate works inside Amity's sandbox* |
-| Running on a physical arm64 phone | **Not verified** — no arm64 device was available in the environment where this alpha was built |
+| App launch and home screen | **Pass** — on an Android 15 (API 35) x86_64 emulator with ARM translation (that run is how the startup crash in `0.1.0-alpha.1` / `0.2.0-alpha.1` was found and confirmed fixed), and on a physical arm64 phone running `0.2.0-alpha.2` (user report, 28 Dec 2026) |
+| Gate check result | **Mechanism verified on a physical arm64 phone; the pass verdict is expected but not yet re-run.** With `0.2.0-alpha.2` on the user's phone (28 Dec 2026, user report) the probe ran inside the app sandbox and every individual check passed: gate installed, guest write/getpid/getuid/unused trapped and forwarded, guest getpid equal to host, host getpid untrapped, unknown syscall answered `-ENOSYS`. The run was still reported as *Gate check failed* only because the probe's final total expected 5 traps where the 4-syscall guest section can only produce 4; `0.2.0-alpha.3` corrects that count. On the x86_64 emulator the card runs and reports correctly, but the arm64 probe is executed through ARM translation and dies inside the translator (exit 139, no output), which says nothing about a real phone |
+| Running on a physical arm64 phone | **Partially verified** (user report, 28 Dec 2026): `0.2.0-alpha.2` installs, opens, runs the gate check, and the bundled QEMU VM starts and shows the OpenHarmony splash screen. Reaching the guest desktop has not been confirmed |
 | OpenHarmony reaching the desktop / touch / keyboard input in the guest | **Not verified** |
 | Upstream image "boot tested" | **No.** The image's own manifest sets `new_package_boot_tested`, `runtime_behavior_tested` and `first_artifact_behavior_gate_passed` to `false`, and the ohos-qemu README says runtime validation for the migrated source graph is deferred |
 | Speed | **Expect it to be slow.** Upstream's README states that on Linux x86_64 "TCG is too slow for a reliable standard-system boot" and asks for KVM. Android apps cannot use KVM, so Amity is TCG-only. A first boot may take many minutes or fail |

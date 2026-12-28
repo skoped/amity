@@ -38,6 +38,15 @@
 #endif
 
 /*
+ * Traps a passing run takes: the guest section holds exactly four `svc #0` instructions
+ * (guest_write, guest_getpid, guest_getuid, guest_unused), each trapped once. The host's own
+ * getpid() runs outside the guest range and must not trap.
+ * 0.2.0-alpha.2 checked for 5 here by mistake and reported FAILED on a phone where every
+ * individual check had passed.
+ */
+#define EXPECTED_TRAPS 4
+
+/*
  * Guest code. Every instruction in this section executes `svc #0` from an address inside
  * [__guest_start, __guest_end), which is what the seccomp filter matches on.
  * AAPCS64: syscall number in x8, arguments x0..x5, result in x0.
@@ -257,8 +266,8 @@ int main(void)
         printf("ohgate: FAIL %ld traps from outside the guest range\n", g_traps_bad_ip);
         ok = 0;
     }
-    if (g_traps != 5) {
-        printf("ohgate: FAIL took %ld traps in total (expected 5)\n", g_traps);
+    if (g_traps != EXPECTED_TRAPS) {
+        printf("ohgate: FAIL took %ld traps in total (expected %d)\n", g_traps, EXPECTED_TRAPS);
         ok = 0;
     }
 

@@ -16,7 +16,7 @@ public class GateCheckTest {
             + "ohgate: seccomp gate installed over the guest range\n"
             + "ohgate: hello from guest code, through the seccomp gate\n"
             + "ohgate: guest getpid = 4242, host getpid = 4242 (match)\n"
-            + "ohgate: traps=5 (write, getpid, getuid, unused; host getpid untrapped)\n"
+            + "ohgate: traps=4 (write, getpid, getuid, unused; host getpid untrapped)\n"
             + "ohgate: ALL OK\n";
 
     @Test
@@ -36,7 +36,9 @@ public class GateCheckTest {
 
     @Test
     public void failedProbeOutputIsFailed() {
-        String out = "ohgate: traps=4 (write, getpid, getuid, unused; host getpid untrapped)\nohgate: FAILED\n";
+        String out = "ohgate: FAIL guest getuid = 0, host getuid = 10123\n"
+                + "ohgate: traps=4 (write, getpid, getuid, unused; host getpid untrapped)\n"
+                + "ohgate: FAILED\n";
         assertEquals(GateCheck.Verdict.FAILED, GateCheck.verdictOf(1, out));
         assertFalse(new GateCheck.Result(GateCheck.Verdict.FAILED, 1, out).ok());
         assertEquals("Gate check failed", new GateCheck.Result(GateCheck.Verdict.FAILED, 1, out).headline());
