@@ -199,7 +199,7 @@ Each milestone is useful without the next, and each is testable on a phone.
 | # | Milestone | What it proves |
 | --- | --- | --- |
 | **M0** | `ohgate` probe: guest code executes `svc` from its own range, the seccomp filter traps it, the `SIGSYS` handler re-issues the call outside the filter and returns the result; a non-trapped syscall still passes straight through | Android's sandbox permits the iDroid mechanism on the phone (it is iDroid's `spikes/p0probe.c` step) — **confirmed on a physical arm64 phone with 0.2.0-alpha.3 (user report, 28 Dec 2026): gate installed, 4 traps forwarded, `ohgate: ALL OK`, exit code 0** |
-| **M1** | Guest root materialised in app storage; one unmodified musl binary from the image runs ("hello, musl binary") | The ELF loader, path rewrite and `fork`/`exec` model work — **`ohshim` written and cross-compiled; since 0.2.0-alpha.4 the home screen's "Run native test" runs `/system/bin/sh -c "echo hello from OpenHarmony musl"` through it. First phone run (alpha.4, user's arm64 phone): guest root materialised, then `ohshim` died with SIGSEGV (exit 139, no output) because `load_elf` copied segments into already-protected mappings and stdout was fully buffered. Alpha.5 maps the image RW, copies, then `mprotect`s per segment, and unbuffers stdout. Second phone run (alpha.7, OnePlus CPH2747, Android 17, 28 Dec 2026): the shell and musl loader loaded and the shim printed `seccomp gate installed; entering guest`, then died with exit 159 (SIGSYS). Cause: on arm64 the kernel returns from a signal handler through the vDSO trampoline (`__kernel_rt_sigreturn`), and the gate trapped that `rt_sigreturn` like a guest syscall while SIGSYS was still blocked for the handler, so seccomp killed the process. Alpha.8 lets the vDSO range through the gate and traces the first 250 trapped syscalls when `OHSHIM_VERBOSE=1`. **Fix built and shipped in 0.2.0-alpha.8; awaiting its phone result** |
+| **M1** | Guest root materialised in app storage; one unmodified musl binary from the image runs ("hello, musl binary") | The ELF loader, path rewrite and `fork`/`exec` model work — **`ohshim` written and cross-compiled; since 0.2.0-alpha.4 the home screen's "Run native test" runs `/system/bin/sh -c "echo hello from OpenHarmony musl"` through it. First phone run (alpha.4, user's arm64 phone): guest root materialised, then `ohshim` died with SIGSEGV (exit 139, no output) because `load_elf` copied segments into already-protected mappings and stdout was fully buffered. Alpha.5 maps the image RW, copies, then `mprotect`s per segment, and unbuffers stdout. Second phone run (alpha.7, OnePlus CPH2747, Android 17, 28 Dec 2026): the shell and musl loader loaded and the shim printed `seccomp gate installed; entering guest`, then died with exit 159 (SIGSYS). Cause: on arm64 the kernel returns from a signal handler through the vDSO trampoline (`__kernel_rt_sigreturn`), and the gate trapped that `rt_sigreturn` like a guest syscall while SIGSYS was still blocked for the handler, so seccomp killed the process. Alpha.8 lets the vDSO range through the gate and traces the first 250 trapped syscalls when `OHSHIM_VERBOSE=1`. Third phone run (alpha.8, same phone, 28 Dec 2026): the SIGSYS kill was gone, but the process died with exit 139 (SIGSEGV) and no trap line was logged. Cause: the OpenHarmony musl loader writes its own thread pointer (`TPIDR_EL0`) in `__dls2b` (`__init_tp`) before its first syscall, and the handler's `vlog` called bionic's `vsnprintf`/`syscall`, which read the thread pointer from `TPIDR_EL0` and so dereferenced musl's TLS as if it were bionic's. Alpha.9 swaps in the shim's own TLS for the duration of the handler and restores the guest's value before returning. **Fix built and shipped in 0.2.0-alpha.9; awaiting its phone result** |
 | **M2** | `init` runs far enough to log; parameter service answers | The virtualisation of `mount`/`mknod`/`setuid` is good enough for the real PID 1. **Not reached.** Alpha.7 lays the groundwork only: a native console runs other image binaries (iptables, resize2fs) by extracting their complete DT_NEEDED chain, and the `NativeBackend` facade replaces the single hard-coded sh test. `init` itself has not been attempted |
 | **M3** | `samgr`, `foundation`, `render_service` start; the first frame reaches the app's Surface (CPU copy); touch arrives through the synthetic input device | The OH system services tolerate the shim; display and input links exist |
 | **M4** | Launcher visible, touch works, an ArkUI app starts through `appspawn` | The system is usable at software-rendering speed |
@@ -236,7 +236,11 @@ Each milestone is useful without the next, and each is testable on a phone.
   vDSO holds the arm64 signal-return trampoline `__kernel_rt_sigreturn`, whose `rt_sigreturn`
   must be allowed or the first handler return kills the process with SIGSYS); and answers each
   trap in the `SIGSYS` handler with a raw `svc #0`
-  issued from the shim's own code. Absolute guest paths are rewritten into the guest root
+  issued from the shim's own code. The handler runs with the shim's own thread pointer: it
+  swaps `TPIDR_EL0` back to bionic's TLS on entry (the base is read before entering the
+  guest) and writes the guest's value back before returning, because OpenHarmony's musl
+  loader takes `TPIDR_EL0` over in `__dls2b` and bionic's `vsnprintf`/`syscall` cannot run
+  on musl's TLS. Absolute guest paths are rewritten into the guest root
   (lexically, with `..` clamped at the root); `/proc/`, `/sys/` and the basic `/dev` nodes pass
   through; `/proc/self/exe` is answered as the guest program so the musl loader and mksh see
   themselves. Exit codes: 2 usage, 3 load error, 4 gate/setup refused; `OHSHIM_VERBOSE=1` logs
@@ -315,12 +319,29 @@ narrow range and allows everything else, the vDSO included.) Alpha.8 adds the vD
 (`AT_SYSINFO_EHDR` plus its PT_LOADs) to the filter's allowed set, prints it on startup, and
 traces the first 250 trapped syscalls under `OHSHIM_VERBOSE=1`.
 
+**Third phone run — 0.2.0-alpha.8, same phone, 28 December 2026 (user log):** gate check
+`WORKS`. The shim printed the shim range, `kernel vdso [0x717bfb9000, 0x717bfb9d88) allowed
+for signal return` and `seccomp gate installed; entering guest`, then the native test ended
+with **FAILED, exit 139 (SIGSEGV)** and **no `trap N syscall` line at all** — the SIGSYS kill
+(159) was gone, so the vDSO fix worked, but the handler never finished its first trace line.
+Cause, found by disassembling the pinned `ld-musl-aarch64.so.1` and the shim: the dynamic
+linker runs `_dlstart` → `__dls2` → `__dls2b`, and `__dls2b` calls `__init_tp`, which
+executes `msr tpidr_el0, …` with musl's own TLS block (inside the ld-musl mapping) — all
+before the loader's first syscall. So the very first trapped syscall entered `on_sigsys`
+with `TPIDR_EL0` pointing at musl's TLS. `vlog` calls bionic's `vsnprintf`, whose first
+instructions are `mrs x19, TPIDR_EL0; ldr x10, [x19, #0x28]` and then dereference that as
+bionic's locale pointer: an instant SIGSEGV, which is why nothing was logged. Alpha.7 had
+survived its first trap only because that handler path made no bionic call that needed TLS,
+and then died on the vDSO restorer. Alpha.9 keeps the shim's thread pointer (read at startup
+in `main`) and the SIGSYS handler swaps it into `TPIDR_EL0` for the duration of the handler,
+handing musl's value back before returning; no other logic changed.
+
 The known gaps to expect in the next hardware run: the OHOS musl loader's namespace logic (it
 may decide permissions from `/proc/self/cmdline` or `/proc/self/maps`, which still show the
 host side), guest threads (`clone` is forwarded naively and would not return into the guest),
 `fork`/`execve` of a second guest program, and syscalls the app sandbox itself refuses (they
 return EPERM to the guest; the verbose trap log will show which).
-M2–M6 (init, system services, display, launcher) are future work. None of the alpha.7/8 native
+M2–M6 (init, system services, display, launcher) are future work. None of the alpha.7–9 native
 console commands has been executed on an arm64 phone in this workspace; the extraction step is
 verified on the JVM, the execution step still needs the phone.
 
@@ -357,6 +378,16 @@ OpenHarmony's userland is Linux-like, while iDroid's XNU/Mach emulation is not n
   the SIGSYS handler becomes a bottleneck, but it caps throughput more than in-process handling.
 - **burrow** — SIGSYS/seccomp trap plus a rootfs-emulation handler, "proot without ptrace":
   closest in spirit to `ohshim`.
+- **Droidmony (NarYuki / @OpenHarmony810, announced 28 Dec 2026)** — an Android app that
+  runs the HarmonyOS 7.0 userland natively (no VM, no root, no kernel port; "native except
+  some syscalls"), which the author describes as reusing Android's Linux kernel ABI for the
+  HongMeng userland and filling in the HarmonyOS-specific parts. That is the same model as
+  Amity's native engine, so there is no different mechanism to copy. As of 28 Dec 2026
+  **no source or APK is public** (GitHub search for Droidmony: 0 repositories; the author's
+  NarYuki account has only `harmonyos-dumo`, a firmware/dump link list, and
+  `OpenHarmony810` is not a GitHub user); the author said open-sourcing would come "probably
+  tomorrow". Re-check before M2; if the source appears, compare its syscall interception and
+  fork/exec handling with `ohshim`.
 
 What changes for Amity's plan:
 
@@ -392,6 +423,8 @@ What changes for Amity's plan:
   <https://www.usenix.org/conference/osdi24/presentation/chen-haibo>.
 - Oniro's OpenHarmony port (HDI/HAL adaptation for phones):
   <https://github.com/eclipse-oniro4openharmony/device_board_oniro>.
+- Droidmony (announced, source not yet public): sumahodigest.com article "AndroidでHarmonyOS
+  7.0を動かすアプリ「Droidmony」が開発中" (28 Dec 2026), <https://sumahodigest.com/?p=79570>.
 - Native Linux-userland-on-Android projects read 28 Dec 2026:
   [zokrezyl/yndronix](https://github.com/zokrezyl/yndronix),
   [xishanp/husk](https://github.com/xishanp/husk), and the project READMEs of tryparch and

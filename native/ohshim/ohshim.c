@@ -58,7 +58,21 @@ static volatile long g_bad;        /* traps from outside guest code that we did 
 static volatile long g_traced;     /* trapped syscalls logged so far (verbose, capped) */
 static const char *g_prog_guest;   /* guest path of the running program, e.g. /system/bin/sh */
 static char g_prog_host[PATHBUF];  /* host path of that program inside the guest root */
+static unsigned long g_host_tp;    /* the shim's own thread pointer (bionic TLS), read at startup */
 
+static inline unsigned long read_tpidr_el0(void)
+{
+    unsigned long v;
+    __asm__ volatile("mrs %0, tpidr_el0" : "=r"(v));
+    return v;
+}
+
+static inline void write_tpidr_el0(unsigned long v)
+{
+    __asm__ volatile("msr tpidr_el0, %0" ::"r"(v) : "memory");
+}
+
+static void vlog(const char *fmt, ...) __attribute__((no_stack_protector));
 static void vlog(const char *fmt, ...)
 {
     if (!g_verbose) return;
@@ -194,10 +208,9 @@ static int path_arg_index(long nr)
 
 /* ---- SIGSYS: the whole of "ikernel" for M1 ---- */
 
-static void on_sigsys(int sig, siginfo_t *info, void *vctx)
+static void handle_sigsys(siginfo_t *info, ucontext_t *uc) __attribute__((no_stack_protector));
+static void handle_sigsys(siginfo_t *info, ucontext_t *uc)
 {
-    (void)sig;
-    ucontext_t *uc = (ucontext_t *)vctx;
     unsigned long long *regs = uc->uc_mcontext.regs; /* x0..x30 */
     long nr = (long)regs[8];
     long a[6];
@@ -269,6 +282,26 @@ static void on_sigsys(int sig, siginfo_t *info, void *vctx)
         vlog("ohshim: trap %ld syscall %ld(x0=%ld) -> %ld%s\n", trace, nr, a[0], ret,
              ret == -ENOSYS ? "  (host: no such syscall)" : "");
     }
+}
+
+/*
+ * The OpenHarmony musl loader does not wait for its first syscall to take over the thread
+ * pointer: __dls2b calls __init_tp, which writes TPIDR_EL0 with musl's own TLS block. Every
+ * trapped syscall after that is handled here with TPIDR_EL0 pointing at musl's TLS, while
+ * the bionic libc functions this handler uses (vsnprintf, syscall/errno, ...) read bionic's
+ * thread pointer from TPIDR_EL0 and dereference it. In alpha.8 the very first verbose line
+ * crashed in vsnprintf that way (exit 139, SIGSEGV, no trap line in the log).
+ * So: swap in the shim's own thread pointer for the duration of the handler, and hand the
+ * guest's value back untouched before returning to it.
+ */
+static void on_sigsys(int sig, siginfo_t *info, void *vctx) __attribute__((no_stack_protector));
+static void on_sigsys(int sig, siginfo_t *info, void *vctx)
+{
+    (void)sig;
+    unsigned long guest_tp = read_tpidr_el0();
+    if (g_host_tp != 0) write_tpidr_el0(g_host_tp);
+    handle_sigsys(info, (ucontext_t *)vctx);
+    write_tpidr_el0(guest_tp);
 }
 
 /*
@@ -746,5 +779,7 @@ int main(int argc, char **argv)
     printf("ohshim: seccomp gate installed; entering guest\n");
     fflush(stdout);
 
+    /* The SIGSYS handler switches TPIDR_EL0 back to this value while it runs (see on_sigsys). */
+    g_host_tp = read_tpidr_el0();
     enter_guest(entry, sp);
 }
