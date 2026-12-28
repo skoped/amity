@@ -1,13 +1,17 @@
 # Can Linux (Arch) run on Android? Feasibility notes
 
-*Last updated 28 December 2026, for Amity 0.3.0-alpha.1.*
+*Last updated 28 December 2026, for Amity 0.4.0-alpha.1.*
 
 Short answer: **the Arch Linux ARM userland runs today inside an ordinary unrooted Android app,
-natively, with no emulation — through proot.** That is what Amity 0.3.0 ships. A *booted* Linux
-distribution — its own kernel, systemd, drivers, a desktop — does not run as an ordinary app;
-that needs a flashed device port, a hardware-virtualised virtual machine, or (for userlands that
-do not speak the Linux ABI) a large syscall-shim runtime. This document explains where the line
-is and keeps the project's claims honest.
+natively, with no emulation — through proot.** That is what Amity 0.3.0 ships, and 0.4.0 adds an
+experimental **Phosh phone desktop** on top: Phosh, Phoc, Squeekboard and a few GNOME apps are
+ordinary Arch packages, so they run inside the same proot userland; because the app has no GPU
+or display device, they are rendered in software on a virtual X display (Xvfb), exported on
+loopback by x11vnc and drawn by an in-app VNC viewer. A *booted* Linux distribution — its own
+kernel, systemd, drivers, a real desktop session — does not run as an ordinary app; that needs
+a flashed device port, a hardware-virtualised virtual machine, or (for userlands that do not
+speak the Linux ABI) a large syscall-shim runtime. This document explains where the line is and
+keeps the project's claims honest.
 
 ## What "native" means here
 
@@ -40,8 +44,8 @@ Amity needs no root, no flashing and no virtual machine.
 | Kernel modules, drivers, `modprobe`, `dmesg` | Android's kernel is in charge; modules cannot be loaded |
 | Background daemons that outlive a command | Not supported — every command is a fresh proot session, and stdin is closed after it starts |
 | `mount`, namespaces, `chroot`, real `setuid` root | SELinux forbids them for an unprivileged app; proot only emulates the view |
-| GUI, display server, GPU via DRM | No display server or desktop; there is no DRM device for the app. Terminal commands only |
-| Audio (ALSA/PulseAudio) | No audio output is wired up |
+| GUI, GPU via DRM, hardware-accelerated Wayland/X11 | There is no DRM device, no GPU access and no system compositor for the app. A GUI can still run as an ordinary userland program on a *virtual* display in software: 0.4.0-alpha.1 does this for the experimental Phosh desktop (Xvfb → x11vnc → phoc with wlroots' X11 backend and pixman renderer → squeekboard → phosh). It is slow, has no GPU acceleration and is not verified on a phone yet |
+| Audio (ALSA/PulseAudio) | No audio output is wired up — including for the Phosh desktop |
 | Input devices, USB, Bluetooth, camera, modem | Not exposed; the app only gets what Android's framework and NDK allow |
 | `/proc` and `/sys` details | Show the phone's real values (Android kernel, phone hardware), so tools like `free` or `ip` may report the host |
 | 16 KB-page kernels | Arch Linux ARM binaries assume 4 KB pages; the home screen warns on larger page sizes and they are not supported |
@@ -90,30 +94,36 @@ Alpha.9 (`v0.2.0-alpha.9`) is the last build of that route; 0.3.0-alpha.1 remove
 
 ## What Amity does instead
 
-- **Today (0.3.0-alpha.1):** downloads the official pinned Arch Linux ARM aarch64 rootfs from
+- **Today (0.4.0-alpha.1):** downloads the official pinned Arch Linux ARM aarch64 rootfs from
   Arch Linux ARM mirrors, verifies it on the device, unpacks it into app-private storage and
   runs commands in it through a bundled Termux proot. Installable, no root, no flashing, no
-  emulation — and honest about not being a booted system.
+  emulation — and honest about not being a booted system. On request it also installs Phosh and
+  its dependencies with `pacman` and starts the software-rendered phone desktop in one proot
+  session, viewable and controllable inside the app.
 - **What works today inside the console:** bash command lines with pipes, redirection and
   variables; coreutils; `pacman` package management; installing and using userland tools such
   as git, python, compilers and network clients; non-interactive scripts written as one line.
 - **What is still missing:** a persistent terminal session (each command is a fresh proot run;
-  Amity only remembers `cd`); interactive full-screen programs (stdin is closed); background
-  jobs; long-running commands beyond the 120 s timeout (900 s for lines containing `pacman`);
-  a desktop, display server or audio; a package-browsing UI.
-- **Next steps that fit this route:** a persistent pseudo-terminal session, configurable or
-  lifted timeouts with a stop button, background sessions, an X/VNC desktop option, audio
-  bridging, and 16 KB page-size support if Arch Linux ARM adopts it.
+  Amity only remembers `cd`); interactive full-screen programs in the console (stdin is closed);
+  background jobs for console commands; long-running commands beyond the 120 s timeout (900 s
+  for lines containing `pacman`); audio; a package-browsing UI. The Phosh desktop has no GPU
+  acceleration, no audio and no systemd/logind, and has not been run on an arm64 device yet.
+- **Next steps that fit this route:** verify the Phosh desktop on real phones and fix what the
+  logs show (startup order, flags, performance); a persistent pseudo-terminal session;
+  configurable or lifted timeouts with a stop button; audio bridging; and 16 KB page-size
+  support if Arch Linux ARM adopts it.
 
 ## Bottom line
 
 | Approach | Native CPU | Boots systemd / own kernel | Works from an APK today | Status in Amity |
 | --- | --- | --- | --- | --- |
-| proot userland (Amity, Termux, proot-distro) | **Yes** (no emulation) | No — Android's kernel, no systemd | **Yes**, any arm64 Android 9+ | **Implemented** in 0.3.0-alpha.1; phone run pending |
+| proot userland (Amity, Termux, proot-distro) | **Yes** (no emulation) | No — Android's kernel, no systemd | **Yes**, any arm64 Android 9+ | **Implemented** in 0.3.0-alpha.1, plus the software-rendered Phosh desktop in 0.4.0-alpha.1; phone run pending |
 | Root-based chroot (Linux Deploy-style) | Yes | No own kernel; systemd possible as real root | Only on rooted phones | Not Amity's model |
 | Hardware-virtualised VM (AVF) | Virtualized CPUs | Yes, a real Linux guest kernel (virtual devices only) | Only with adb-granted permission on AVF-capable devices | Research; separate project |
 | Flashed device port (postmarketOS, Droidian, Ubuntu Touch) | Yes | Yes | No — replaces Android; needs an unlocked bootloader and a port for the phone | Out of scope for an app |
 | Syscall-shim runtime (iDroid-style) | Yes | Partial, re-implemented in userspace | Demonstrated for iOS and HarmonyOS userlands | Not needed for Arch |
 
 Amity labels what it ships accurately: **Arch Linux ARM userland, native CPU, proot, no VM,
-no root, no systemd.**
+no root, no systemd** — plus an optional, experimental Phosh shell drawn in software inside that
+userland, not a booted desktop and not GNOME Shell's mobile mode (which Arch Linux ARM does not
+package).

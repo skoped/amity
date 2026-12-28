@@ -4,7 +4,7 @@ package com.amity.app.core;
 public final class AmityConfig {
     private AmityConfig() {}
 
-    public static final String APP_VERSION = "0.3.0-alpha.1";
+    public static final String APP_VERSION = "0.4.0-alpha.1";
 
     // Arch Linux ARM aarch64 rootfs: https://archlinuxarm.org (official "latest" tarball, 5 Aug 2026).
     // Only HTTPS mirrors are listed: os.archlinuxarm.org redirects to plain-HTTP mirrors, which this

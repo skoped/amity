@@ -6,7 +6,8 @@ of the License, or (at your option) any later version. See [LICENSE](LICENSE).
 
 Amity is an independent project. It is not affiliated with, sponsored or endorsed by the
 Arch Linux project, Arch Linux ARM, the Termux project, the proot developers, STMicroelectronics,
-the Samba team, or Google/Android.
+the Samba team, the GNOME Foundation or GNOME project, the Phosh, Phoc or Squeekboard
+developers, or Google/Android.
 
 ## Bundled inside the Amity APK
 
@@ -69,6 +70,15 @@ All are Apache-2.0. Copyright their respective authors (the Apache Software Foun
 | Kotlin standard library | 2.2.10 | placed on the runtime classpath by the Android Gradle plugin |
 | JetBrains annotations | 13.0 | pulled in by the Kotlin standard library |
 
+### VNC/RFB client source (part of Amity, GPL-2.0-or-later)
+
+The in-app display client in `app/src/main/java/com/amity/app/vnc/` (`RfbClient.java`,
+`Modifiers.java`, `Keysyms.java`) and `app/src/main/java/com/amity/app/ui/VncView.java` is
+adapted from Qemu_Android (<https://github.com/OakHerculesTurkey/Qemu_Android>), Copyright (c)
+the Qemu_Android contributors, licensed under GPL-2.0-or-later. It was modified for Amity
+(package names, app integration, bug fixes and extra input hooks). Like the rest of Amity it is
+free software under GPL-2.0-or-later; the corresponding source is this repository.
+
 Test-only dependency (not in the APK): JUnit 4.13.2, Eclipse Public License 1.0.
 
 Build tooling (Android Gradle Plugin 9.5.3, Gradle 9.6.0) is fetched by Gradle and is not
@@ -99,7 +109,26 @@ redistributed in the APK.
 - Amity does not redistribute this rootfs. The URL, size and hash are pinned in
   [`AmityConfig.java`](app/src/main/java/com/amity/app/core/AmityConfig.java).
 
+### Phosh desktop packages (installed with pacman)
+
+- **Upstream:** the Arch Linux ARM repositories configured in the rootfs's own
+  `etc/pacman.conf`. Amity's optional desktop installs `phosh`, `phoc`, `squeekboard`,
+  `phosh-mobile-settings`, `gnome-console`, `xdg-desktop-portal-phosh`, `xorg-server-xvfb`,
+  `x11vnc`, `xkeyboard-config`, `dbus` and `mesa` (about 525 packages with dependencies,
+  including GTK, wlroots, Wayland and PipeWire libraries).
+- **What Amity does with them:** on the user's request `pacman` downloads them on the device
+  into the app-private rootfs and they are executed there. They are **not** bundled in the APK
+  and are not redistributed by Amity.
+- **Licences:** each package carries its own free-software licence (for example Phosh, Phoc and
+  Squeekboard: GPL-3.0-or-later; GTK and many GNOME libraries: LGPL-2.1-or-later; wlroots:
+  MIT; xorg-server: MIT/X11-style; x11vnc: GPL-2.0-or-later; dbus: AFL-2.1/GPL-2.0-or-later;
+  Mesa: MIT and others). The exact licences are recorded in each package's metadata and in
+  `/usr/share/licenses` inside the rootfs.
+- **Phosh** is the GNOME-based phone shell for mobile Linux (<https://phosh.mobi>,
+  <https://gitlab.gnome.org/World/Phosh/phosh>). **GNOME Shell's own mobile mode** is not
+  packaged for Arch Linux ARM and is not installed by Amity.
+
 ## Trademarks
 
-Arch Linux, Arch Linux ARM, Termux, Android, Linux and all other names are the property of their
-respective owners. Amity is not affiliated with or endorsed by any of them.
+Arch Linux, Arch Linux ARM, Termux, GNOME, Phosh, Android, Linux and all other names are the
+property of their respective owners. Amity is not affiliated with or endorsed by any of them.

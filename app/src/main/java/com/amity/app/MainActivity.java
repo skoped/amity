@@ -28,6 +28,7 @@ import android.widget.Toast;
 
 import com.amity.app.core.AmityConfig;
 import com.amity.app.core.ArchRootfs;
+import com.amity.app.core.Desktop;
 import com.amity.app.core.DeviceReport;
 import com.amity.app.core.Proot;
 import com.amity.app.core.Setup;
@@ -45,8 +46,9 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Main screen of Amity: sets up (downloads, verifies, unpacks) the pinned Arch Linux ARM rootfs
- * and opens the proot console. There is no virtual machine and no OpenHarmony anymore.
+ * Main screen of Amity: sets up (downloads, verifies, unpacks) the pinned Arch Linux ARM rootfs,
+ * opens the proot console and installs the optional software-rendered Phosh desktop. There is no
+ * virtual machine and no OpenHarmony anymore.
  */
 public class MainActivity extends Activity {
 
@@ -58,6 +60,13 @@ public class MainActivity extends Activity {
     private Button primaryButton;
     private Button secondaryButton;
     private Button consoleButton;
+    private TextView desktopDot;
+    private TextView desktopTitle;
+    private TextView desktopDetail;
+    private ProgressBar desktopProgress;
+    private TextView desktopError;
+    private Button desktopButton;
+    private Button desktopStopButton;
     private LinearLayout deviceRows;
     private TextView deviceSummary;
     private TextView deviceWarnings;
@@ -121,6 +130,7 @@ public class MainActivity extends Activity {
         content.addView(buildHeader());
         content.addView(buildSetupCard(), Ui.lpMatchTop(20, this));
         content.addView(buildConsoleCard(), Ui.lpMatchTop(16, this));
+        content.addView(buildDesktopCard(), Ui.lpMatchTop(16, this));
         content.addView(buildDeviceCard(), Ui.lpMatchTop(16, this));
         content.addView(buildRealityCard(), Ui.lpMatchTop(16, this));
         content.addView(buildLogCard(), Ui.lpMatchTop(16, this));
@@ -244,14 +254,80 @@ public class MainActivity extends Activity {
                         + "anything in the Arch Linux ARM repositories. Programs execute on the phone's CPU and share "
                         + "Android's kernel through proot.\n\n"
                         + "Each command starts a fresh session, and Amity remembers the folder you cd into. "
-                        + "This is not a booted Linux system: there is no systemd, no boot, no drivers and no desktop "
-                        + "yet, and /proc shows Android's view of the phone.",
+                        + "This is not a booted Linux system: there is no systemd, no boot and no drivers, and /proc "
+                        + "shows Android's view of the phone. For a graphical shell, see the experimental Phosh "
+                        + "desktop below.",
                 13.5f, Ui.MUTED, false);
         card.addView(body, Ui.lpMatchTop(10, this));
 
         consoleButton = Ui.button(this, "Open Arch console", true);
         consoleButton.setOnClickListener(v -> openConsole());
         card.addView(consoleButton, Ui.lpMatchTop(16, this));
+        return card;
+    }
+
+    private View buildDesktopCard() {
+        LinearLayout card = Ui.card(this);
+        card.addView(Ui.eyebrow(this, "GNOME phone shell  ·  Phosh  ·  experimental", Ui.TEAL));
+        card.addView(Ui.headline(this, "Phosh phone desktop", Ui.TEXT), Ui.lpMatchTop(8, this));
+
+        TextView body = Ui.text(this,
+                "Adds Phosh, the GNOME-based phone shell for mobile Linux, on top of the Arch rootfs. Phosh, its "
+                        + "compositor Phoc, the Squeekboard keyboard and GNOME Console run inside proot; the shell is "
+                        + "drawn on a virtual X display and streamed into an in-app viewer, so it stays inside "
+                        + "Amity.\n\n"
+                        + "Experimental and software-only: expect slow animations, and there is no GPU acceleration, "
+                        + "no audio and no systemd. The first install upgrades Arch and downloads about 525 packages "
+                        + "(about 520 MB, roughly 2.7 GB on disk), needs at least 5 GB free and can take a long time. "
+                        + "Phosh is not a booted OS, and GNOME Shell's own mobile mode is not packaged for Arch Linux "
+                        + "ARM.",
+                13.5f, Ui.MUTED, false);
+        card.addView(body, Ui.lpMatchTop(10, this));
+
+        LinearLayout statusRow = Ui.horizontal(this);
+        desktopDot = Ui.text(this, "●", 18, Ui.FAINT, true);
+        desktopDot.setGravity(Gravity.TOP);
+        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        dotLp.rightMargin = Ui.dp(this, 10);
+        dotLp.topMargin = Ui.dp(this, -1);
+        statusRow.addView(desktopDot, dotLp);
+
+        LinearLayout statusText = new LinearLayout(this);
+        statusText.setOrientation(LinearLayout.VERTICAL);
+        desktopTitle = Ui.headline(this, "Checking…", Ui.TEXT);
+        desktopDetail = Ui.text(this, "", 13.5f, Ui.MUTED, false);
+        statusText.addView(desktopTitle);
+        statusText.addView(desktopDetail, Ui.lpMatchTop(3, this));
+        statusRow.addView(statusText, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        card.addView(statusRow, Ui.lpMatchTop(14, this));
+
+        desktopProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        desktopProgress.setMax(1000);
+        desktopProgress.setIndeterminate(true);
+        desktopProgress.setProgressTintList(ColorStateList.valueOf(Ui.TEAL));
+        desktopProgress.setProgressBackgroundTintList(ColorStateList.valueOf(Ui.withAlpha(Ui.BORDER, 0x80)));
+        desktopProgress.setVisibility(View.GONE);
+        LinearLayout.LayoutParams progLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, Ui.dp(this, 8));
+        progLp.topMargin = Ui.dp(this, 14);
+        card.addView(desktopProgress, progLp);
+
+        desktopError = Ui.text(this, "", 13, Ui.ERR, false);
+        desktopError.setPadding(Ui.dp(this, 12), Ui.dp(this, 10), Ui.dp(this, 12), Ui.dp(this, 10));
+        desktopError.setBackground(Ui.stroke(Ui.ERR_BG, Ui.ERR_BORDER, this, 18));
+        desktopError.setVisibility(View.GONE);
+        card.addView(desktopError, Ui.lpMatchTop(12, this));
+
+        desktopButton = Ui.button(this, "Install Phosh desktop", true);
+        desktopButton.setOnClickListener(v -> onDesktopPrimary());
+        card.addView(desktopButton, Ui.lpMatchTop(14, this));
+
+        desktopStopButton = Ui.button(this, "Stop Phosh desktop", false);
+        desktopStopButton.setOnClickListener(v -> stopDesktopService());
+        desktopStopButton.setVisibility(View.GONE);
+        card.addView(desktopStopButton, Ui.lpMatchTop(9, this));
+
         return card;
     }
 
@@ -284,10 +360,13 @@ public class MainActivity extends Activity {
                         + "ordinary arm64 programs on the phone's CPU. proot only redirects file paths and fakes "
                         + "root, so no emulation is involved and nothing is virtualised except the filesystem view.\n\n"
                         + "• What does not run: a booted Linux operating system. Android's kernel stays in charge; "
-                        + "there is no systemd, no kernel modules, no display server or desktop yet, and only one "
-                        + "command runs at a time from the console.\n\n"
+                        + "there is no systemd, no kernel modules and no boot. The optional Phosh desktop is a "
+                        + "software-rendered phone shell drawn through Xvfb and x11vnc inside proot, not a booted "
+                        + "system: it has no GPU acceleration and no audio, and only one command runs at a time "
+                        + "from the console.\n\n"
                         + "• Speed: proot traces every file-related system call, so heavy builds and package installs "
-                        + "are noticeably slower than on a PC.\n\n"
+                        + "are noticeably slower than on a PC. The Phosh desktop adds software rendering on top, so "
+                        + "it is slow even by proot standards.\n\n"
                         + "• Network: name resolution uses the public resolvers 8.8.8.8 and 8.8.4.4 (written to "
                         + "/etc/resolv.conf at setup).\n\n"
                         + "• Nothing is rooted or flashed. The rootfs lives in Amity's private app storage and is "
@@ -303,8 +382,9 @@ public class MainActivity extends Activity {
         card.addView(Ui.headline(this, "Save a log for a bug report", Ui.TEXT), Ui.lpMatchTop(8, this));
 
         TextView body = Ui.text(this,
-                "Collects the app version, device details, the state of the Arch rootfs and proot files, and the "
-                        + "last console command with its output into one text file. Nothing is uploaded: you choose "
+                "Collects the app version, device details, the state of the Arch rootfs and proot files, the "
+                        + "last console command with its output and the Phosh desktop state with its log into one "
+                        + "text file. Nothing is uploaded: you choose "
                         + "where the file goes, and a copy is also kept in Amity's own app folder "
                         + "(Android/data/com.amity.app/files/logs/amity-log.txt).",
                 13.5f, Ui.MUTED, false);
@@ -399,18 +479,90 @@ public class MainActivity extends Activity {
         startForegroundService(i);
     }
 
+    private void openDesktop() {
+        try {
+            startActivity(new Intent(MainActivity.this, DesktopActivity.class));
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, "The desktop viewer is missing from this build.", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private static String messageOf(Throwable t) {
+        if (t == null) return "unknown error";
+        String m = t.getMessage();
+        return m == null || m.trim().isEmpty() ? t.getClass().getSimpleName() : m;
+    }
+
+    private boolean startDesktopService() {
+        try {
+            Intent i = new Intent(this, DesktopService.class).setAction(DesktopService.ACTION_START);
+            startForegroundService(i);
+            return true;
+        } catch (RuntimeException e) {
+            Toast.makeText(this, "Could not start the desktop: " + messageOf(e), Toast.LENGTH_LONG).show();
+            return false;
+        }
+    }
+
+    private void stopDesktopService() {
+        try {
+            Intent i = new Intent(this, DesktopService.class).setAction(DesktopService.ACTION_STOP);
+            startService(i);
+        } catch (RuntimeException e) {
+            Toast.makeText(this, "Could not stop the desktop: " + messageOf(e), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void onDesktopPrimary() {
+        Desktop.Install.Snapshot d = Desktop.Install.snapshot();
+        if (d.status == Desktop.Install.RUNNING) return;
+        if (!fs.isInstalled()) {
+            Toast.makeText(this, "Set up Arch Linux ARM first, then install the Phosh desktop.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (Desktop.isInstalled(fs)) {
+            if (!Desktop.snapshot().running && !startDesktopService()) return;
+            openDesktop();
+            return;
+        }
+        if (report == null) report = DeviceReport.collect(this);
+        if (!report.arm64) {
+            Toast.makeText(this, "This APK only supports arm64-v8a phones.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        requestNotificationOnce();
+        try {
+            Intent i = new Intent(this, DesktopInstallService.class)
+                    .setAction(DesktopInstallService.ACTION_INSTALL);
+            startForegroundService(i);
+        } catch (RuntimeException e) {
+            Toast.makeText(this, "Could not start the Phosh install: " + messageOf(e),
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
     private void confirmReinstall() {
         if (Setup.snapshot().status == Setup.RUNNING) return;
+        if (Desktop.Install.snapshot().status == Desktop.Install.RUNNING) {
+            Toast.makeText(this, "Wait for the Phosh desktop install to finish before reinstalling.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
         new AlertDialog.Builder(this)
                 .setTitle("Reinstall Arch Linux ARM?")
                 .setMessage("This deletes the installed Arch rootfs, including every package and file you "
-                        + "installed inside it, and downloads the 829 MB tarball again. Your Android apps and "
-                        + "files are untouched.")
+                        + "installed inside it and the Phosh desktop, and downloads the 829 MB tarball again. "
+                        + "A running desktop session is stopped. Your Android apps and files are untouched.")
                 .setPositiveButton("Reinstall", (d, w) -> {
+                    stopDesktopService();
                     Setup.reset();
+                    Desktop.Install.reset();
                     ArchRootfs.deleteRecursively(fs.rootfsDir());
                     ArchRootfs.deleteRecursively(fs.stagingDir());
                     ArchRootfs.deleteRecursively(fs.archivePart());
+                    //noinspection ResultOfMethodCallIgnored
+                    Desktop.markerFile(fs).delete();
                     refreshUi();
                     startSetup();
                 })
@@ -514,6 +666,65 @@ public class MainActivity extends Activity {
         }
     }
 
+    private static String desktopInstallStatusName(int status) {
+        switch (status) {
+            case Desktop.Install.RUNNING: return "RUNNING";
+            case Desktop.Install.DONE: return "DONE";
+            case Desktop.Install.ERROR: return "ERROR";
+            default: return "IDLE";
+        }
+    }
+
+    private static String tailText(String s, int max) {
+        if (s == null) return "";
+        if (s.length() <= max) return s;
+        return "[... earlier output dropped ...]\n" + s.substring(s.length() - max);
+    }
+
+    private String desktopSection() {
+        Desktop.Install.Snapshot d = Desktop.Install.snapshot();
+        Desktop.State s = Desktop.snapshot();
+        StringBuilder sb = new StringBuilder();
+        sb.append("installed: ").append(Desktop.isInstalled(fs)).append('\n');
+        File marker = Desktop.markerFile(fs);
+        sb.append("marker file: ").append(marker.isFile() ? "present" : "missing")
+                .append("  (").append(marker.getAbsolutePath()).append(")\n");
+        Map<String, String> m = Desktop.readMarker(fs);
+        for (Map.Entry<String, String> e : m.entrySet()) {
+            sb.append("marker.").append(e.getKey()).append(" = ").append(e.getValue()).append('\n');
+        }
+        if (m.isEmpty()) sb.append("marker: (no desktop marker file)\n");
+        File nativeDir = new File(getApplicationInfo().nativeLibraryDir);
+        sb.append(fileLine("apk " + Proot.PROOT_LIB, new File(nativeDir, Proot.PROOT_LIB)));
+        sb.append(fileLine("staged loader", fs.loaderFile()));
+        sb.append(fileLine("staged libtalloc.so.2", new File(fs.libDir(), "libtalloc.so.2")));
+        sb.append(fileLine("staged libandroid-shmem.so", new File(fs.libDir(), "libandroid-shmem.so")));
+        for (String rel : Desktop.REQUIRED_PROGRAMS) {
+            File f = new File(fs.rootfsDir(), rel);
+            sb.append("desktop ").append(rel).append(": ");
+            if (!f.isFile()) {
+                sb.append("missing\n");
+            } else {
+                sb.append(f.length()).append(" bytes")
+                        .append(f.canExecute() ? " (executable)" : " (not executable)").append('\n');
+            }
+        }
+        sb.append(fileLine("phoc.ini", Desktop.phocIni(fs)));
+        sb.append(fileLine("session.sh", Desktop.sessionScript(fs)));
+        sb.append(fileLine("install.sh", Desktop.installScript(fs)));
+        sb.append("install status: ").append(desktopInstallStatusName(d.status))
+                .append("  phase: ").append(d.phase).append('\n');
+        sb.append("install message: ")
+                .append(d.message == null || d.message.isEmpty() ? "(none)" : d.message).append('\n');
+        sb.append("session running: ").append(s.running).append("  pid: ").append(s.pid)
+                .append("  last exit: ").append(s.exitCode).append('\n');
+        sb.append("--- install log (last 12000 chars) ---\n")
+                .append(tailText(Desktop.installLogTail(), 12000)).append('\n');
+        sb.append("--- desktop session log (last 12000 chars) ---\n")
+                .append(tailText(Desktop.sessionLogTail(), 12000)).append('\n');
+        return sb.toString();
+    }
+
     private Map<String, String> readMarker() {
         File f = fs.markerFile();
         if (!f.isFile()) return new java.util.LinkedHashMap<>();
@@ -538,6 +749,7 @@ public class MainActivity extends Activity {
                 TroubleshootingLog.section("Device", deviceSection()),
                 TroubleshootingLog.section("Rootfs and proot files", rootfsSection()),
                 TroubleshootingLog.section("Install status", installSection()),
+                TroubleshootingLog.section("Phosh desktop", desktopSection()),
                 TroubleshootingLog.section("Last console command", consoleSection()));
     }
 
@@ -738,6 +950,90 @@ public class MainActivity extends Activity {
         }
         boolean showSecondary = installed && !settingUp && s.status != Setup.ERROR;
         secondaryButton.setVisibility(showSecondary ? View.VISIBLE : View.GONE);
+
+        refreshDesktop();
+    }
+
+    /** Updates the Phosh desktop card from the static install and session state. */
+    private void refreshDesktop() {
+        Desktop.Install.Snapshot d = Desktop.Install.snapshot();
+        Desktop.State s = Desktop.snapshot();
+        boolean baseInstalled = fs.isInstalled();
+        boolean desktopInstalled = Desktop.isInstalled(fs);
+        boolean installing = d.status == Desktop.Install.RUNNING;
+
+        int dotColor;
+        String title;
+        String detail;
+        String error = null;
+
+        if (installing) {
+            dotColor = Ui.TEAL;
+            title = "Installing Phosh desktop";
+            detail = d.message == null || d.message.isEmpty()
+                    ? "Updating Arch Linux ARM and installing desktop packages…" : d.message;
+        } else if (d.status == Desktop.Install.ERROR) {
+            dotColor = Ui.ERR;
+            title = "Phosh install needs attention";
+            detail = "Retrying resumes from packages already downloaded; they stay in pacman's cache.";
+            error = d.message;
+        } else if (desktopInstalled) {
+            if (s.running) {
+                dotColor = Ui.TEAL;
+                title = "Phosh desktop is running";
+                detail = "Software-rendered in the background. Tap Open desktop to view it, or stop it "
+                        + "when you are done to save battery.";
+            } else if (s.startedAt > 0 && s.exitCode != 0) {
+                dotColor = Ui.WARN;
+                title = "Phosh desktop is installed";
+                detail = "The last session exited with code " + s.exitCode + ". Open it again to retry; "
+                        + "Save log file below shows why it stopped.";
+            } else {
+                dotColor = Ui.OK;
+                title = "Phosh desktop is installed";
+                detail = "Open it when you want the GNOME phone shell. It keeps running until you tap "
+                        + "Stop or Android ends the app.";
+            }
+        } else if (!baseInstalled) {
+            dotColor = Ui.FAINT;
+            title = "Arch Linux ARM is needed first";
+            detail = "Set up Arch Linux ARM above, then install the Phosh desktop here.";
+        } else {
+            dotColor = Ui.FAINT;
+            title = "Not installed yet";
+            detail = "About 525 packages  ·  ~520 MB download  ·  ~2.7 GB on disk  ·  needs 5 GB free";
+        }
+
+        desktopDot.setTextColor(dotColor);
+        desktopTitle.setText(title);
+        desktopDetail.setText(detail);
+        desktopProgress.setVisibility(installing ? View.VISIBLE : View.GONE);
+        if (error != null) {
+            desktopError.setVisibility(View.VISIBLE);
+            desktopError.setText(error);
+        } else {
+            desktopError.setVisibility(View.GONE);
+        }
+
+        if (installing) {
+            desktopButton.setText("Installing Phosh…");
+            desktopButton.setEnabled(false);
+        } else if (!baseInstalled) {
+            desktopButton.setText("Set up Arch Linux ARM first");
+            desktopButton.setEnabled(false);
+        } else if (desktopInstalled) {
+            desktopButton.setText("Open Phosh desktop");
+            desktopButton.setEnabled(true);
+        } else if (d.status == Desktop.Install.ERROR) {
+            desktopButton.setText("Retry Phosh install");
+            desktopButton.setEnabled(true);
+        } else {
+            desktopButton.setText("Install Phosh desktop");
+            desktopButton.setEnabled(true);
+        }
+
+        desktopStopButton.setVisibility(s.running ? View.VISIBLE : View.GONE);
+        desktopStopButton.setEnabled(s.running);
     }
 
     private static long safeLong(String s) {

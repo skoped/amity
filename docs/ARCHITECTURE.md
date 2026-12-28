@@ -1,25 +1,30 @@
 # Amity architecture
 
-Amity is deliberately small: plain Java (no AndroidX), one foreground service, two activities
-(home and console), and pure-Java helpers in `core/` that are unit-tested on the host JVM.
-It runs the **Arch Linux ARM userland through proot**, directly on the phone's CPU. There is no
-virtual machine, no CPU emulation, no OpenHarmony code and no persistent shell.
+Amity is deliberately small: plain Java (no AndroidX), three foreground services, three
+activities (home, console and the Phosh desktop viewer), and pure-Java helpers in `core/` that
+are unit-tested on the host JVM. It runs the **Arch Linux ARM userland through proot**, directly
+on the phone's CPU. There is no virtual machine, no CPU emulation, no OpenHarmony code and no
+persistent shell. On top of the userland it can optionally run the **Phosh phone desktop**
+(software-rendered, inside the same proot sandbox) and show it through an in-app RFB/VNC viewer.
 
 ## Design principles
 
 1. **Say what is really happening.** The Arch userland runs natively on the phone's CPU, but it
    is not a booted Linux: Android's kernel stays in charge, there is no systemd, no drivers and
-   no desktop. The home screen's *What this is — and isn't* card, the console banner, the README
-   and this document all say so. Amity passes no fake `--kernel-release` to proot, so
-   `uname -a` shows the phone's real kernel.
+   no boot. The optional Phosh desktop is a software-rendered shell (Xvfb, x11vnc, phoc,
+   squeekboard, phosh) started by the app inside the same proot sandbox — not a booted desktop,
+   with no GPU acceleration and no audio. The home screen's *What this is — and isn't* card, the
+   console banner, the README and this document all say so. Amity passes no fake
+   `--kernel-release` to proot, so `uname -a` shows the phone's real kernel.
 2. **Pin everything, verify on the device.** The rootfs asset name, byte length, SHA-256 and
    mirror URLs are compiled into `AmityConfig`; the proot package URLs and SHA-256 values are
    pinned in both `AmityConfig` and `scripts/fetch-proot.sh`. proot and its libraries are
    verified at build time, the rootfs at run time (mirror size probe, then SHA-256).
 3. **Stay inside the app sandbox.** No root, no `chroot`, no Android permission beyond what the
-   app uses (INTERNET, FOREGROUND_SERVICE, FOREGROUND_SERVICE_DATA_SYNC, POST_NOTIFICATIONS).
-   Everything lives in app-private storage; nothing is shared with other apps and nothing is
-   uploaded.
+   app uses (INTERNET, FOREGROUND_SERVICE, FOREGROUND_SERVICE_DATA_SYNC,
+   FOREGROUND_SERVICE_SPECIAL_USE, POST_NOTIFICATIONS). Everything lives in app-private storage;
+   nothing is shared with other apps and nothing is uploaded. The desktop's VNC socket is bound
+   to 127.0.0.1 inside the phone only, without a password, and is never exposed to the network.
 4. **Fail safely and resumably.** Downloads resume; a mismatched checksum deletes the archive
    instead of leaving poison on disk; archive extraction refuses anything that would escape the
    staging directory; a changed upstream "latest" tarball stops setup before a single byte is
@@ -29,7 +34,13 @@ virtual machine, no CPU emulation, no OpenHarmony code and no persistent shell.
 
 | Component | Responsibility |
 | --- | --- |
-| `MainActivity` | Home screen in the Material 3 Expressive toolkit (`ui/Ui.java`): header, setup hero card (state, progress, error, primary/secondary buttons), *Arch terminal* card, device report, *What this is — and isn't* card, troubleshooting log export, upstream links. Polls `Setup` every 350 ms and refreshes the device report every 2.5 s while resumed. |
+| `MainActivity` | Home screen in the Material 3 Expressive toolkit (`ui/Ui.java`): header, setup hero card (state, progress, error, primary/secondary buttons), *Arch terminal* card, *Phosh phone desktop* card (install/session state, error box, Install/Open and Stop buttons), device report, *What this is — and isn't* card, troubleshooting log export, upstream links. Polls `Setup` every 350 ms and refreshes the device report every 2.5 s while resumed. |
+| `DesktopActivity` | Full-screen Phosh desktop viewer (`Theme.Amity.Display`, immersive, screen kept on): top bar (Back, status, Keys, Pad off/on, Hide, Stop), scrollable extra-key row (Esc, Tab, Ctrl, Alt, Shift, Super, Del, Enter, arrows, Home, End, PgUp, PgDn), `ui/VncView` display, touchpad mode, and connecting/error/stopped panels with a tail of the desktop log. Connects to `127.0.0.1:5950` through `vnc/RfbClient`. Back finishes the activity and leaves the session running. |
+| `DesktopInstallService` | Foreground service of type `dataSync`, no timeout. Runs the generated `install.sh` in one proot process, streams its output into `Desktop`'s install log, turns the current line into `Desktop.Install.progress` and the notification (at most every 500 ms), then writes the desktop marker when the six required programs exist. |
+| `DesktopService` | Foreground service of type `specialUse` with a partial wakelock for the whole session. Runs `session.sh` under `dbus-run-session` in one proot process, pumps its output into the session log, and keeps a notification with a **Stop** action. |
+| `core/Desktop` | Pure-Java constants, generated `INSTALL_SCRIPT`, `PHOC_INI` and `SESSION_SCRIPT`, guest paths, marker rules (`isInstalled`, `requiredPresent`, `writeMarker`, `readMarker`), and the process-wide install/session state the UI polls. |
+| `ui/VncView` | Framebuffer view: draws `int[]` RGB frames scaled to fit, sends touch, drag, long-press, mouse and touchpad input and key events to an `RfbClient` sink, and renders modifier state. |
+| `vnc/RfbClient`, `vnc/Modifiers`, `vnc/Keysyms` | RFB 3.8 client (handshake, Raw and CopyRect encodings, DesktopSize resize, QEMU extended key events when the server accepts them, pointer events), modifier-key state with a listener, X11 keysym constants. Adapted from Qemu_Android (GPL-2.0-or-later). |
 | `LinuxActivity` | Arch console: transcript (`SpannableStringBuilder`, capped at 120,000 characters), horizontal row of preset command chips, input box with prompt + `EditText` + **Run**, status line. Runs one command at a time through `CommandRunner` and shows output, exit code and duration. |
 | `SetupService` | Foreground service of type `dataSync`. Runs the setup pipeline on one worker thread and posts progress to the notification and to `Setup`. |
 | `core/AmityConfig` | Compile-time constants: app version, rootfs asset / size / SHA-256 / mirror URLs, Termux package paths / versions / SHA-256, `MIN_FREE_BYTES` = 6 GiB. |
@@ -60,6 +71,14 @@ virtual machine, no CPU emulation, no OpenHarmony code and no persistent shell.
 - The last command is saved to `SharedPreferences` (`amity_troubleshooting`) from the worker
   thread before the UI is updated: `console_command`, `console_exit`, `console_timeout`,
   `console_ms`, `console_output` (first 8,000 characters plus a truncation marker).
+- `Desktop` holds two more synchronized process-wide states: the session (`running`, `pid`,
+  `exitCode`, `startedAt`, `serial` plus a 48 K-character session log) and `Desktop.Install`
+  (`IDLE`/`RUNNING`/`DONE`/`ERROR`, `phase`, `message` plus a 48 K-character install log).
+  `DesktopService` runs its proot session on the `amity-desktop` worker thread and settles the
+  session state on the main thread (`finishSession`), so the viewer never sees the desktop as
+  stopped between one session ending and the next starting. A start request that arrives while a
+  session is still stopping sets `restartRequested` and launches the next session directly. A
+  session the user stopped on purpose is recorded with exit code 0.
 - The transcript keeps only the last 120,000 characters; when it is trimmed, the cut is moved
   to the next line break (at most 400 characters further) so escape sequences are not left
   half-way.
@@ -136,7 +155,12 @@ root files are present.
 | `linux/proot/loader` | proot's guest loader (`PROOT_LOADER`) |
 | `linux/tmp/` | `PROOT_TMP_DIR` — proot's temporary files |
 | `linux/l2s/` | `PROOT_L2S_DIR` — storage of the `--link2symlink` extension |
+| `linux/desktop-marker` | Marker written after a successful Phosh install (`version`, `target=phosh`, `packages`, `installed`); deleted by rootfs reinstall |
+| `linux/rootfs/tmp/amity-desktop/` | Guest-side run directory: `install.sh`, `session.sh`, `phoc.ini`, the children's logs (`xvfb.log`, `x11vnc.log`, `phoc.log`, `squeekboard.log`, `phosh.log`) and the `runtime/` XDG runtime directory (mode 700) |
 | `Android/data/com.amity.app/files/logs/amity-log.txt` | Copy of the most recently exported troubleshooting log (external files dir) |
+
+Installing the Phosh desktop adds about 2.7 GB of packages to `linux/rootfs/` (on top of the
+roughly 2 GB base rootfs); `Desktop.MIN_FREE_BYTES` is 5 GiB.
 
 ## proot packaging and launch
 
@@ -242,24 +266,153 @@ root files are present.
    `[exit: could not start]`. Input and preset chips are enabled again only if the rootfs is
    installed, and `FLAG_KEEP_SCREEN_ON` is cleared.
 
+## Phosh desktop pipeline (`DesktopInstallService`, `DesktopService`, `DesktopActivity`)
+
+**Why this design.** An unrooted app has no DRM device and no Wayland compositor, and proot
+cannot give a compositor a DRM backend. Phosh, however, is a Wayland client of Phoc, and Phoc
+(wlroots) has an X11 backend that renders with pixman entirely on the CPU. So the whole desktop
+fits in one proot process: a virtual X display (Xvfb) → x11vnc exports it on loopback →
+phoc runs as a Wayland compositor on that X display → squeekboard and phosh connect to phoc's
+Wayland socket → the app reads the VNC stream with its own RFB client and draws it in a
+`View`. Everything stays inside the app sandbox; the only socket is `127.0.0.1:5950`.
+GNOME Shell's own mobile mode is not packaged for Arch Linux ARM; Phosh is the GNOME-based
+phone shell that is.
+
+### Install (`DesktopInstallService`)
+
+1. **Preflight** — base rootfs installed (`ArchRootfs.isInstalled()`), arm64-v8a device,
+   `libproot.so` present, at least 5 GiB free (`StatFs` on `getFilesDir()`).
+2. **Stage** — `ArchRootfs.stageProotFiles` and `Desktop.prepareInstallFiles` write
+   `linux/rootfs/tmp/amity-desktop/install.sh`.
+3. **Run** — one proot process: `Proot.argv(fs, prootBinary, "/root", Desktop.installCommand())`
+   with `exec /bin/bash /tmp/amity-desktop/install.sh`. The script:
+   - `pacman-key --init` and `pacman-key --populate archlinuxarm archlinux` (the fresh rootfs
+     has no `/etc/pacman.d/gnupg`; both keyrings ship with it);
+   - a full `pacman -Syu --noconfirm`, adding `--ignore` for every installed
+     `linux-aarch64`/`linux-firmware` package: the rootfs snapshot is older than the ALARM
+     repositories (soname bumps such as openssl 3.6 → 4.1), so a partial-upgrade-free full
+     upgrade is required before installing anything. The kernel and firmware packages are
+     irrelevant here and kept so the upgrade does not try to replace them;
+   - `pacman -S --noconfirm --needed` with `Desktop.PACKAGES`: phosh, phoc, squeekboard,
+     phosh-mobile-settings, gnome-console, xorg-server-xvfb, x11vnc, xkeyboard-config, dbus,
+     mesa, xdg-desktop-portal-phosh (closure: 526 packages, ~523 MB download, ~2.65 GB installed
+     at the time of writing);
+   - `pacman -Scc --noconfirm` to drop the downloaded packages and the package cache;
+   - a check that every `Desktop.REQUIRED_PROGRAMS` path (`/usr/bin/phoc`,
+     `/usr/lib/phosh/phosh`, `/usr/bin/squeekboard`, `/usr/bin/Xvfb`, `/usr/bin/x11vnc`,
+     `/usr/bin/dbus-run-session`) is executable.
+   Each failing step exits with its own code (10–14), and the log line `[amity-desktop-install] …`
+   marks each phase.
+4. **Progress** — the service reads the merged output as UTF-8, appends it to the install log
+   (48 K-character tail), strips ANSI escapes, cuts each line to 180 characters and publishes
+   the latest line to `Desktop.Install.progress` and the notification (≤ 2 updates/s).
+5. **Done** — on exit code 0 with all programs present, `Desktop.writeMarker` writes
+   `files/linux/desktop-marker` and `Desktop.Install.done` is set. Anything else sets
+   `Desktop.Install.fail` with a message; packages already downloaded stay in pacman's cache so
+   a retry continues from there. There is no overall timeout.
+6. `Desktop.isInstalled(fs)` = base `fs.isInstalled()` **and** the desktop marker **and** all
+   six required programs. `Reinstall rootfs` refuses to run while an install is in progress,
+   stops a running desktop session, resets `Desktop.Install`, deletes the desktop marker and
+   then deletes the rootfs as before.
+
+### Session (`DesktopService`, `Desktop.SESSION_SCRIPT`)
+
+- `Desktop.prepareSessionFiles` writes `session.sh` and `phoc.ini` into
+  `linux/rootfs/tmp/amity-desktop/`; `ArchRootfs.writeResolvConf()` is re-applied and the proot
+  files are staged. The process is `Proot.argv(fs, prootBinary, "/root", Desktop.sessionCommand())`
+  with `exec dbus-run-session -- /bin/bash /tmp/amity-desktop/session.sh`, stdin closed.
+- **Environment (in the script):** `HOME=/root`, guest `PATH`, `XDG_RUNTIME_DIR=$RUN/runtime`,
+  `XDG_SESSION_TYPE=wayland`, `XDG_CURRENT_DESKTOP=Phosh:GNOME`, `XDG_SESSION_DESKTOP=phosh`,
+  `GSETTINGS_BACKEND=memory` (no dconf daemon), `GSK_RENDERER=cairo`, `GDK_BACKEND=wayland`,
+  `DISPLAY=:1`, `WLR_BACKENDS=x11`, `WLR_X11_OUTPUTS=1`, `WLR_NO_HARDWARE_CURSORS=1`,
+  `WLR_RENDERER=pixman`, `LIBGL_ALWAYS_SOFTWARE=1`.
+- **`phoc.ini`:** `[output:X11-1]\nmode = 720x1560\nscale = 2\n` — a phone-shaped 720×1560
+  output at scale 2 (360×780 logical pixels). `phoc -v -S -C "$RUN/phoc.ini"` runs in the
+  background; the script waits for the Wayland socket `$XDG_RUNTIME_DIR/wayland-*` and exports
+  `WAYLAND_DISPLAY` (its basename) for squeekboard and phosh.
+- **Startup order and readiness checks:**
+  1. `Xvfb :1 -screen 0 720x1560x24 -ac -nolisten tcp -noreset` — ready when
+     `/tmp/.X11-unix/X1` is a socket (waits up to 10 s);
+  2. `x11vnc -display :1 -rfbport 5950 -localhost -listen 127.0.0.1 -nopw -forever -shared
+     -quiet -noxdamage -desktop "Amity Phosh"` — ready when a bash `/dev/tcp/127.0.0.1/5950`
+     probe connects (waits up to 10 s);
+  3. `phoc -v -S -C "$RUN/phoc.ini"` — ready when a Wayland socket appears (waits up to 15 s);
+     then `sleep 1`;
+  4. `squeekboard` — then `sleep 1`;
+  5. `/usr/lib/phosh/phosh` — checked alive after 1 s.
+  A process that exits during startup produces `ERROR: …` plus the last 12 lines of each
+  child's log and a distinct exit code (20–32).
+- **Steady state:** the script loops once per second while all four of Xvfb, x11vnc, phoc and
+  phosh are alive. When one exits it dumps the log tails and exits 1. An EXIT/TERM/INT/HUP trap
+  kills the children in reverse order. Because proot runs with `--kill-on-exit`, destroying
+  proot takes the whole desktop down.
+- **Wake lock:** a non-reference-counted `PARTIAL_WAKE_LOCK` (`Amity:Phosh`) is held for the
+  whole session — software rendering makes no progress while the CPU sleeps — and released when
+  the worker ends or the service is destroyed.
+- **Stop / restart:** `ACTION_STOP` (notification action, viewer button, home card) sets
+  `stopRequested`, destroys proot and waits up to 6 s before `destroyForcibly()`. A session the
+  user stopped is recorded as exit code 0. If `ACTION_START` arrives while a previous session is
+  still stopping (or while its worker has just ended), `restartRequested` makes
+  `finishSession` launch the next session directly, so the desktop never flickers to "stopped"
+  in between. If an exception occurs before launch (for example no rootfs is installed), the
+  message is appended to the session log and the session is marked exited with `-1`.
+- **Exit hints:** the log adds a hint for 137 (killed — low memory or background restriction),
+  126/127 (proot could not run) and other signal exits.
+
+### Viewer (`DesktopActivity`)
+
+- Modes: `CONNECTING`, `RUNNING`, `STOPPING`, `ERROR`, `STOPPED`. `onStart` starts the
+  service when connecting and reconnects when the activity returns while running; `onStop`
+  cancels the socket and the RFB client but does not stop the session.
+- `connectLoop` (thread `amity-vnc-connect`): waits up to 15 s (`SERVICE_START_TIMEOUT_MS`) for
+  `Desktop.snapshot().running`, then tries `Socket("127.0.0.1", 5950)` every 400 ms until
+  `CONNECT_TIMEOUT_MS` = 180 s. Progress is shown every 15 s. If the session stops first, the
+  viewer says so; if it is still running but the socket never opens, it reports a connection
+  error with the last exception text.
+- The socket streams are wrapped in `DesktopActivity.LocalConn`; closing it unblocks the RFB
+  reader. `RfbClient` performs the RFB 3.8 handshake (it asks for QEMU extended key events and
+  falls back to ordinary KeyEvent when refused), receives Raw and CopyRect updates and requests
+  DesktopSize pseudo-encoding. Frames go to `ui/VncView`; key, pointer, multi-touch and
+  touchpad events go the other way. `vnc/Modifiers` tracks Ctrl/Alt/Shift/Super (tapping a
+  modifier latches it for the next key; double-tap locks it).
+- If the RFB connection drops, the viewer waits 0.9 s before deciding: a session that has
+  stopped is shown as *stopped*; one still marked running produces a disconnect error with the
+  cause.
+- Panels show the last 1,800 characters of the session log and scroll to the bottom; errors use
+  the same log. The **Keys** row holds Esc, Tab, Ctrl, Alt, Shift, Super (`Modifiers.WIN`), Del,
+  Enter, arrows, Home, End, PgUp and PgDn. **Pad off/on** switches `VncView` between touch mode
+  (tap = click, long-press = right click) and touchpad mode (drag = move pointer, tap = click,
+  two-finger tap = right click).
+
 ## Manifest, services and Android versions
 
-- Permissions: `INTERNET` (download, pacman), `FOREGROUND_SERVICE` and
-  `FOREGROUND_SERVICE_DATA_SYNC` (setup service), `POST_NOTIFICATIONS` (setup progress on
-  Android 13+). Nothing else.
-- `MainActivity` is the only exported component (launcher). `LinuxActivity` is not exported and
-  uses `adjustResize`; `SetupService` is not exported and is `foregroundServiceType="dataSync"`.
+- Permissions: `INTERNET` (download, pacman), `FOREGROUND_SERVICE`,
+  `FOREGROUND_SERVICE_DATA_SYNC` (setup and desktop-install services),
+  `FOREGROUND_SERVICE_SPECIAL_USE` (desktop session service) and `POST_NOTIFICATIONS` (progress
+  and the desktop session notification on Android 13+). Nothing else.
+- `MainActivity` is the only exported component (launcher). `LinuxActivity` and
+  `DesktopActivity` are not exported; `LinuxActivity` uses `adjustResize`, `DesktopActivity`
+  uses `adjustResize`, `configChanges` for orientation/screen size/keyboard and
+  `@style/Theme.Amity.Display`. `SetupService` and `DesktopInstallService` are not exported
+  and are `foregroundServiceType="dataSync"`. `DesktopService` is not exported and is
+  `foregroundServiceType="specialUse"` with the required
+  `android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE` property text.
   `usesCleartextTraffic="false"` — every URL is HTTPS, which is why only HTTPS mirrors are
   listed in `AmityConfig` (archlinuxarm.org's `os.` redirector leads to plain-HTTP mirrors).
 - `SetupService` starts in the foreground immediately (`dataSync` on API 29+, plain on 28),
   updates its notification at most every 500 ms, and stops itself in `finally`
   (`stopForeground(STOP_FOREGROUND_REMOVE)`, `stopSelf()`). `POST_NOTIFICATIONS` is requested
-  once on API 33+ when the user first starts setup; setup still runs if it is denied.
+  once on API 33+ when the user first starts setup or a desktop action; both still run if it is
+  denied.
+- `DesktopService` calls `startForeground` on every start request (including repeats while
+  running) within the five-second window: `specialUse` on API 34+, plain below. Its notification
+  has a **Stop** action and opens `DesktopActivity`. `DesktopInstallService` does the same as
+  `dataSync` with a progress notification that returns to `MainActivity`.
 - The release build targets SDK 36, compiles against `android-36.1`, and is debug-signed.
 
 ## Tests
 
-`app/src/test/java` (JUnit 4, run on the host JVM, 54 tests):
+`app/src/test/java` (JUnit 4, run on the host JVM, 73 tests):
 
 - `ArchRootfsTest` (10) — layout under `files/linux`, required root files, root selection,
   working directories, staging proot files from a fake `nativeLibraryDir` (and the clear error
@@ -269,6 +422,19 @@ root files are present.
 - `CommandRunnerTest` (8) — merged output and exit code, silent success, environment replaced
   exactly, missing executable → `NOT_STARTED`, tail cap and dropped-output notice, timeout kill,
   working directory. Uses `cmd /c` on Windows and `/bin/sh -c` elsewhere.
+- `DesktopTest` (11) — install script (keyring init/populate, full upgrade with the kernel and
+  firmware ignored, every package in one `pacman -S` line, cache clean, program checks, exit
+  codes), `phoc.ini`, session script (software-rendering environment, Xvfb, localhost-only
+  x11vnc on 5950, the `/dev/tcp` probe, phoc on the X11 backend, dynamic Wayland socket,
+  squeekboard, phosh, liveness loop, traps), command strings, session state transitions and log
+  tail cap, install state phases, marker text and round-trip, `isInstalled` needing the base
+  rootfs + marker + all six programs, `requiredPresent` rejecting directories, generated file
+  locations. These tests check the scripts as text; they do not execute them (the host is not
+  Arch Linux ARM).
+- `ModifiersTest` (4) — latch, lock on double tap, consumption by the next key, reset and
+  listener notifications. `RfbClientTest` (4) — RFB 3.8 handshake and security negotiation,
+  Raw and CopyRect framebuffer updates, DesktopSize resize, key and pointer event encoding,
+  and the fallback when QEMU extended key events are refused, over an in-memory stream pair.
 - `DownloaderTest` (12) — checksum parsing and exact-name preference, pinned constants,
   `probeSize` (Content-Range total, Content-Length fallback, "unknown" → `-1`), SHA-256 test
   vector, text fetch with redirects and HTTP errors, resume from a partial file, restart when
@@ -288,13 +454,28 @@ root files are present.
 Not covered by tests (needs a device): proot actually starting under Android's app sandbox,
 Android extracting and labelling the four `lib*.so` files, the loader being found at
 `PROOT_LOADER`, DNS through the written `resolv.conf`, `pacman` working, foreground-service
-restrictions on OEM ROMs, soft-keyboard behaviour, and the layout of the home and console
-screens.
+restrictions on OEM ROMs, soft-keyboard behaviour, the layout of the home and console screens,
+and everything about the Phosh desktop beyond the text of its scripts: the `pacman-key` and
+`pacman -Syu` run on the snapshot rootfs, the real closure size and install time, `phoc -v -S`
+with `[output:X11-1]` at 720×1560 scale 2, the Wayland socket appearing under proot, squeekboard
+and phosh starting as separate processes, the `/dev/tcp` probe, x11vnc's speed, the RFB frame
+path at phone size and how Android's input methods behave with `VncView`.
 
 ## Known weak spots / next steps
 
 - Real-device verification is the top priority; there is no substitute for logs from phones.
-  This architecture was written before the first phone run of `0.3.0-alpha.1`.
+  This architecture is written before the first phone run of any Arch build, and the Phosh
+  desktop has never been executed on an arm64 device at all.
+- The Phosh desktop is a best-effort software route: pixman-rendered 720×1560 frames, raw RFB
+  pixels, CPU decoding in a `View`, and a partial wakelock for the whole session. It will be
+  slow and power-hungry even if every script step works on the phone.
+- `gnome-shell-mobile` does not exist in Arch Linux ARM; Phosh is installed instead. If ALARM's
+  repositories move past what the snapshot rootfs can upgrade to with `pacman -Syu`, the
+  install fails at the upgrade step and the install log shows the pacman error.
+- A desktop install that is killed mid-pacman can leave `/var/lib/pacman/db.lck` in the rootfs;
+  pacman then refuses to run (in the console too) until the stale lock is removed from the
+  console (`rm -f /var/lib/pacman/db.lck`) or the rootfs is reinstalled. Do not run `pacman` in
+  the console while the desktop install or session is active.
 - `dataSync` foreground services are time-limited on recent Android versions; a very slow
   download could in principle be cut off. The partial archive survives and the next attempt
   resumes.
