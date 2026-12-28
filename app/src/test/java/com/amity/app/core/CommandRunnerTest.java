@@ -62,11 +62,28 @@ public class CommandRunnerTest {
         CommandRunner.Result r = CommandRunner.run(shell(script), env, tmp.getRoot(), 20_000);
         assertEquals(0, r.exitCode);
         assertEquals("present-value", r.output.trim());
-        // The host environment is not inherited: PATH is gone.
-        CommandRunner.Result p = CommandRunner.run(
-                shell(WINDOWS ? "echo [%PATH%]" : "echo [$PATH]"), env, tmp.getRoot(), 20_000);
-        String pathOut = p.output.trim();
-        assertFalse(pathOut, pathOut.contains("/usr/bin") || pathOut.toLowerCase().contains("c:\\windows"));
+        // The host environment is not inherited: pick a variable this JVM has but we do not pass.
+        // (PATH is not usable here: on Linux /bin/sh is dash, which invents a default PATH when
+        // none is set, even though the process really was started without one.)
+        String hostName = null;
+        String hostValue = null;
+        for (String name : new String[]{"HOME", "USERPROFILE", "USERNAME", "USER", "LOGNAME", "JAVA_HOME"}) {
+            String v = System.getenv(name);
+            if (v != null && !v.isEmpty() && !env.containsKey(name)
+                    && !v.contains("%") && !v.contains("$")) {
+                hostName = name;
+                hostValue = v;
+                break;
+            }
+        }
+        assertTrue("no usable host environment variable found", hostName != null);
+        String probe = WINDOWS
+                ? "if defined " + hostName + " (echo [%" + hostName + "%]) else (echo [])"
+                : "echo [$" + hostName + "]";
+        CommandRunner.Result p = CommandRunner.run(shell(probe), env, tmp.getRoot(), 20_000);
+        assertEquals(0, p.exitCode);
+        assertFalse("host variable " + hostName + " leaked into the child: " + p.output,
+                p.output.contains(hostValue));
     }
 
     @Test
