@@ -10,21 +10,29 @@ QEMU engine.
 > generic `virt` ARM64 machine and OpenHarmony boots inside it. No root, no flashing, no
 > changes to Android.
 
-**Status:** `0.2.0-alpha.3` — early developer preview. `0.2.0-alpha.3` fixes the gate probe's
-final trap count: the guest code section holds four syscalls, but `ohgate.c` expected five traps,
-so on a physical arm64 phone (user report, 28 December 2026) the probe installed the gate,
-trapped and forwarded every guest syscall, and still reported `FAILED`. With `0.2.0-alpha.3`
-the same phone reports **Gate works inside Amity's sandbox** (exit code 0, `ohgate: ALL OK`).
-`0.2.0-alpha.2` fixed a
-startup crash that stopped `0.1.0-alpha.1` and `0.2.0-alpha.1` from opening at all
-(`getWindow().getInsetsController()` was called in `onCreate` before `setContentView()`, so the
-window's decor view did not exist yet — a `NullPointerException` on Android 11+). New in
-0.2.0-alpha.1: a **syscall gate check** on the home screen, which runs a small research probe
-inside Amity's own app sandbox to test whether Android permits the syscall-shim mechanism behind
-the native-execution research (see [docs/NATIVE-RUNTIME.md](docs/NATIVE-RUNTIME.md)). On the
-user's arm64 phone the bundled QEMU VM boots as far as the OpenHarmony splash screen; the
-maintainers have not run the app, the probe or the VM on arm64 hardware themselves. The
-upstream image does not claim to be boot-tested either (details below).
+**Status:** `0.2.0-alpha.4` — early developer preview. The virtual machine is still the working
+engine (QEMU/TCG, not native). `0.2.0-alpha.4` adds the first step of the native route and a
+troubleshooting log:
+
+- **Run native test (milestone M1 of the native route, prototype):** reads one unmodified
+  OpenHarmony musl program out of the installed `system.img` — the system shell,
+  `/system/bin/sh -c "echo hello from OpenHarmony musl"` — and runs it directly as a child of
+  Amity, with no QEMU and no CPU emulation. The bundled `ohshim` (`native/ohshim/ohshim.c`,
+  `libohshim.so`) maps the guest ELF and its musl interpreter into its own memory, traps every
+  guest syscall with a `SECCOMP_RET_TRAP` filter and re-issues it through the `SIGSYS` handler,
+  rewriting absolute guest paths into a private guest root built from `system.img` by a pure-Java
+  ext4 reader. It runs **that one guest binary only**; OpenHarmony's init, services, graphics and
+  apps do not run this way yet. **Not yet run on a phone** — the first hardware result is pending.
+- **Save log file (troubleshooting):** one text file with the app version, device details, the
+  last gate check and native test (verdict, exit code, full output) and the QEMU log tail, saved
+  where you choose through Android's file picker (plus a copy in
+  `Android/data/com.amity.app/files/logs/amity-log.txt`). Nothing is uploaded.
+- Still in: the **syscall gate check** (M0), which on a physical arm64 phone with
+  `0.2.0-alpha.3` reports **Gate works inside Amity's sandbox** (exit code 0, `ohgate: ALL OK`,
+  user report, 28 December 2026), and the bundled QEMU VM, which boots as far as the
+  OpenHarmony splash screen on that phone. Reaching the guest desktop has not been confirmed.
+  The maintainers have not run the app, the probes or the VM on arm64 hardware themselves; the
+  upstream image does not claim to be boot-tested either (details below).
 
 ---
 
@@ -42,6 +50,13 @@ upstream image does not claim to be boot-tested either (details below).
   probe traps syscalls made from its guest code section with `SECCOMP_RET_TRAP`, re-issues them
   from the `SIGSYS` handler and compares a guest `getpid` with the host's. This tests the
   mechanism only; it does not run OpenHarmony natively.
+- **Runs one OpenHarmony binary without the VM (M1 prototype):** **Run native test** starts
+  `libohshim.so`, which maps `/system/bin/sh` and its musl loader from the installed image and
+  forwards the shell's syscalls through the same trap-and-reissue mechanism. It prints
+  `hello from OpenHarmony musl`. One guest binary only — no OpenHarmony services, no desktop;
+  the VM is still how OpenHarmony boots.
+- **Saves a troubleshooting log:** **Save log file…** collects app version, device details, the
+  last gate/native results and the QEMU log tail into a text file you choose where to save.
 - **Tells the truth:** the UI labels the VM as `QEMU VM / TCG · NOT NATIVE` and explains what
   is and is not emulated.
 
@@ -53,6 +68,7 @@ upstream image does not claim to be boot-tested either (details below).
 | QEMU engine | [Qemu_Android](https://github.com/OakHerculesTurkey/Qemu_Android) `v0.2.1` | Fetched at **build** time by `scripts/fetch-engine.sh`, bundled in the APK | `qemu-system-aarch64` 11.1.3 for Android arm64, shipped as `lib/arm64-v8a/libqemu-system-aarch64.so` |
 | QEMU keymaps | Same release | Bundled in the APK | 34 keymap tables, extracted to app storage on first run |
 | ohgate probe | This repository (`native/ohgate/ohgate.c`, GPL-2.0) | Built at **build** time by `native/build-ohgate.sh`, packaged in the APK | Static arm64 test program for the M0 gate check, shipped as `lib/arm64-v8a/libohgate.so` and run only when you tap **Run gate check** (not OpenHarmony) |
+| ohshim | This repository (`native/ohshim/ohshim.c`, GPL-2.0) | Built at **build** time by `native/build-ohshim.sh`, packaged in the APK | Static arm64 M1 prototype, shipped as `lib/arm64-v8a/libohshim.so`. Run only when you tap **Run native test**: it maps the guest shell from the installed `system.img` and forwards its syscalls (not OpenHarmony's services) |
 | OpenHarmony image | [harmony-contrib/ohos-qemu](https://github.com/harmony-contrib/ohos-qemu) `v20261213`, `openharmony-qemu-arm64-arm64_virt-phone.tar.gz` | Downloaded on the **device** from GitHub when you tap setup | OpenHarmony 7.0 (Release baseline) arm64 phone image: kernel, ramdisk, updater, system, vendor, sys_prod, chip_prod, userdata |
 
 QEMU is a real, executed Linux binary; the guest CPU is emulated by QEMU's TCG interpreter.
@@ -61,12 +77,14 @@ QEMU is a real, executed Linux binary; the guest CPU is emulated by QEMU's TCG i
 
 | Check | Result |
 | --- | --- |
-| JVM unit tests (`./gradlew testDebugUnitTest`) | **35 / 35 pass** — downloader resume, retry, HTTP 416 recovery, checksum parsing; tar extraction safety (traversal, escaping symlinks, long names, hard links); QEMU argv, drive order, kernel cmdline; RFB 3.3/3.8 client sessions; modifier-key state; gate-check verdicts (ALL OK line, refused, killed by SIGSYS, missing probe, output cap) |
+| JVM unit tests (`./gradlew testDebugUnitTest`) | **47 / 47 pass** — downloader resume, retry, HTTP 416 recovery, checksum parsing; tar extraction safety (traversal, escaping symlinks, long names, hard links); QEMU argv, drive order, kernel cmdline; RFB 3.3/3.8 client sessions; modifier-key state; gate-check verdicts (ALL OK line, refused, killed by SIGSYS, missing probe, output cap); native-test verdicts (hello line, refused, SIGSYS, missing shim/guest root); troubleshooting-log layout |
 | Debug and release APK build | **Pass**; release APK is signed with the Android debug key (see below) |
-| APK content | Verified: probe (`lib/arm64-v8a/libohgate.so`) and engine binary present, 34 keymaps, `extractNativeLibs=true`, arm64-v8a only, expected permissions and foreground-service types |
+| APK content | Verified: probe (`lib/arm64-v8a/libohgate.so`), shim (`lib/arm64-v8a/libohshim.so`) and engine binary present, 34 keymaps, `extractNativeLibs=true`, arm64-v8a only, expected permissions and foreground-service types |
 | App launch and home screen | **Pass** — on an Android 15 (API 35) x86_64 emulator with ARM translation (that run is how the startup crash in `0.1.0-alpha.1` / `0.2.0-alpha.1` was found and confirmed fixed), and on a physical arm64 phone running `0.2.0-alpha.2` (user report, 28 Dec 2026) |
 | Gate check result | **Pass on a physical arm64 phone** (user report, 28 Dec 2026): with `0.2.0-alpha.3` the probe installed its `SECCOMP_RET_TRAP` gate inside Amity's app sandbox without root, trapped and forwarded guest write/getpid/getuid/unused, guest getpid equalled host getpid, host getpid was untrapped, the unknown syscall returned `-ENOSYS`, and the card reported *Gate works inside Amity's sandbox* (exit code 0, `ohgate: ALL OK`, 4 traps). `0.2.0-alpha.2` had shown the same passing checks but misreported them as failed because its total expected 5 traps. On the x86_64 emulator the arm64 probe is executed through ARM translation and dies inside the translator (exit 139, no output), which says nothing about a real phone |
 | Running on a physical arm64 phone | **Partially verified** (user report, 28 Dec 2026): `0.2.0-alpha.2` installs, opens, runs the gate check, and the bundled QEMU VM starts and shows the OpenHarmony splash screen. Reaching the guest desktop has not been confirmed |
+| Native test (M1, `ohshim`) | **Not yet run on a phone.** The shim cross-compiles cleanly and its Java side is unit-tested, and the ext4 reader that pulls the guest files out of `system.img` was checked byte-for-byte against the real pinned image on a desktop JVM (hashes of `/system/bin/sh`, `/lib/ld-musl-aarch64.so.1` and the loader config files matched). It cannot run on the x86_64 emulator (arm64 binaries die in ARM translation) or on the build machine, so the first real result must come from an arm64 phone |
+| Troubleshooting log | Built and written on the desktop JVM (layout unit-tested); the on-device file picker flow has not yet been exercised on a phone |
 | OpenHarmony reaching the desktop / touch / keyboard input in the guest | **Not verified** |
 | Upstream image "boot tested" | **No.** The image's own manifest sets `new_package_boot_tested`, `runtime_behavior_tested` and `first_artifact_behavior_gate_passed` to `false`, and the ohos-qemu README says runtime validation for the migrated source graph is deferred |
 | Speed | **Expect it to be slow.** Upstream's README states that on Linux x86_64 "TCG is too slow for a reliable standard-system boot" and asks for KVM. Android apps cannot use KVM, so Amity is TCG-only. A first boot may take many minutes or fail |
@@ -84,7 +102,7 @@ screen) is the most useful contribution right now. See [Feedback](#feedback).
 
 ## Install and first run
 
-1. Download `amity-0.2.0-alpha.2.apk` from the [Releases](../../releases) page and install it
+1. Download `amity-0.2.0-alpha.4.apk` from the [Releases](../../releases) page and install it
    (you will need to allow installing unknown apps for your browser/file manager).
 2. Open Amity. The home screen shows what your device can do and any warnings. Optional: tap
    **Run gate check** in the *Syscall gate check* card. It takes a moment and reports either
@@ -99,6 +117,13 @@ screen) is the most useful contribution right now. See [Feedback](#feedback).
    to reach its first screen under TCG.
 5. If something goes wrong, the VM screen shows the QEMU log tail and offers **Retry** / **Start**
    / **Stop**.
+6. Optional, native route prototype: once the image is installed, tap **Run native test** in the
+   *Native route · M1 prototype* card. It runs the OpenHarmony shell from the image without the
+   VM and reports whether it printed `hello from OpenHarmony musl`. This runs one guest binary
+   only; it does not start OpenHarmony.
+7. If you want to report a problem, tap **Save log file…** in the *Troubleshooting* card and
+   attach the saved text file to an issue. It contains the app version, device details, the last
+   gate check and native test, and the QEMU log tail.
 
 ### Controls on the VM screen
 
@@ -134,12 +159,14 @@ cd amity
 #    On Windows use Git Bash: "C:/Program Files/Git/bin/bash.exe" scripts/fetch-engine.sh
 scripts/fetch-engine.sh
 
-# 2. Build the gate-check probe and package it as libohgate.so (needs an Android NDK, r26+;
-#    found via ANDROID_NDK_HOME or under <sdk>/ndk/). Without this the APK still builds and the
-#    gate check reports "Probe is not in this build". On Windows use Git Bash for these too.
+# 2. Build the gate-check probe and the M1 shim, and package them as libohgate.so / libohshim.so
+#    (needs an Android NDK, r26+; found via ANDROID_NDK_HOME or under <sdk>/ndk/). Without this
+#    the APK still builds and the checks report "not in this build". On Windows use Git Bash.
 native/build-ohgate.sh
+native/build-ohshim.sh
 mkdir -p app/src/main/jniLibs/arm64-v8a
 cp native/ohgate/build/ohgate app/src/main/jniLibs/arm64-v8a/libohgate.so
+cp native/ohshim/build/ohshim app/src/main/jniLibs/arm64-v8a/libohshim.so
 
 # 3. Point Gradle at your Android SDK (or export ANDROID_HOME).
 echo "sdk.dir=/path/to/Android/Sdk" > local.properties
@@ -153,9 +180,9 @@ echo "sdk.dir=/path/to/Android/Sdk" > local.properties
 - `scripts/fetch-engine.sh --force` re-downloads the engine. Set `AMITY_ENGINE_CACHE` to reuse a
   verified download.
 - CI ([.github/workflows/android.yml](.github/workflows/android.yml)) runs the same steps:
-  fetch engine, build the probe into `libohgate.so`, unit tests, `assembleRelease`, check that
-  the APK carries both native files, upload the APK artifact. A second job builds the probe on
-  its own.
+  fetch engine, build the probe and shim into `libohgate.so` / `libohshim.so`, unit tests,
+  `assembleRelease`, check that the APK carries all three native files, upload the APK
+  artifact. A second job builds the probe and shim on their own.
 
 **Signing:** the alpha release is **debug-signed**. Anyone can rebuild it from this repository.
 Replace the signing configuration with a real keystore before distributing it more widely.
@@ -187,7 +214,9 @@ Android app that runs HarmonyOS 7.0 as an ordinary app directly on the phone's L
 no VM, no root — using the same idea as the 2026 [iDroid](https://github.com/tiann/iDroid): a
 user-space *syscall shim* that stands in for the parts of the guest kernel Android does not
 provide. That is a large runtime project in its own right (Droidmony's source was not public
-when this alpha shipped), and Amity has not built it. The QEMU VM is the working-today engine;
+when this alpha shipped). Amity has started it: the gate check (M0) and the one-binary native
+test (M1 prototype) are the first milestones, and the remaining milestones — `init`, system
+services, display, launcher — are still future work. The QEMU VM is the working-today engine;
 the research, the routes (syscall-shim runtime, hardware-virtualized AVF VMs, flashed device
 ports) and a staged plan are in [docs/NATIVE-ROUTES.md](docs/NATIVE-ROUTES.md) and
 [docs/FEASIBILITY.md](docs/FEASIBILITY.md).
@@ -217,20 +246,24 @@ app/src/main/java/com/amity/app/
   VmActivity.java          VM screen: VNC display, top bar, extra keys, panels, reconnect
   LocalConn.java           Unix-socket connection to QEMU (adapted from Qemu_Android)
   core/                    AmityConfig, Downloader, TarExtractor, QemuCommand, ImageStore,
-                           EngineAssets, DeviceReport, GateCheck, Setup, Vm, VmSettings
+                           EngineAssets, DeviceReport, GateCheck, NativeGuest, Ext4Reader,
+                           TroubleshootingLog, Setup, Vm, VmSettings
   ui/                      Ui helpers, VncView (framebuffer + touch/keyboard)
   vnc/                     RfbClient, Keysyms, Modifiers (adapted from Qemu_Android)
 app/src/test/java/         JVM unit tests (downloader, tar extractor, QEMU argv, RFB, modifiers)
 scripts/fetch-engine.sh    Pinned QEMU engine fetch/copy used by local builds and CI
 docs/                      ARCHITECTURE.md, FEASIBILITY.md, NATIVE-ROUTES.md, NATIVE-RUNTIME.md
-native/                    ohgate.c: M0 probe for the syscall-shim route (static arm64, built with the NDK)
+native/                    ohgate/ohgate.c: M0 probe; ohshim/ohshim.c: M1 syscall shim (static arm64, built with the NDK)
 ```
 
 ## Feedback
 
-Open an issue on this repository. Useful details: phone model, Android version, RAM, whether
-setup completed, and what the VM screen log shows (the last lines of the QEMU output and the
-serial log excerpt shown there). Please do not paste personal data from inside OpenHarmony.
+Open an issue on this repository. The quickest way to give useful details: reproduce the
+problem, then tap **Save log file…** in the *Troubleshooting* card on the home screen and attach
+the saved text file. It already contains the phone model, Android version, RAM, whether setup
+completed, the last gate check and native test (verdict, exit code and output), and the QEMU log
+tail. For the native test, the raw `ohshim:` lines in that log are what is needed most. Please
+do not paste personal data from inside OpenHarmony.
 
 ## License
 

@@ -198,8 +198,8 @@ Each milestone is useful without the next, and each is testable on a phone.
 
 | # | Milestone | What it proves |
 | --- | --- | --- |
-| **M0** | `ohgate` probe: guest code executes `svc` from its own range, the seccomp filter traps it, the `SIGSYS` handler re-issues the call outside the filter and returns the result; a non-trapped syscall still passes straight through | Android's sandbox permits the iDroid mechanism on the phone (it is iDroid's `spikes/p0probe.c` step) — **probe written and cross-compiled; since 0.2.0-alpha.1 packaged in the APK and runnable from the app's "Run gate check" button — not yet run on a phone** |
-| **M1** | Guest root materialised in app storage; one unmodified musl binary from the image runs ("hello, musl binary") | The ELF loader, path rewrite and `fork`/`exec` model work |
+| **M0** | `ohgate` probe: guest code executes `svc` from its own range, the seccomp filter traps it, the `SIGSYS` handler re-issues the call outside the filter and returns the result; a non-trapped syscall still passes straight through | Android's sandbox permits the iDroid mechanism on the phone (it is iDroid's `spikes/p0probe.c` step) — **confirmed on a physical arm64 phone with 0.2.0-alpha.3 (user report, 28 Dec 2026): gate installed, 4 traps forwarded, `ohgate: ALL OK`, exit code 0** |
+| **M1** | Guest root materialised in app storage; one unmodified musl binary from the image runs ("hello, musl binary") | The ELF loader, path rewrite and `fork`/`exec` model work — **`ohshim` written and cross-compiled; since 0.2.0-alpha.4 the home screen's "Run native test" runs `/system/bin/sh -c "echo hello from OpenHarmony musl"` through it; awaiting the first phone result** |
 | **M2** | `init` runs far enough to log; parameter service answers | The virtualisation of `mount`/`mknod`/`setuid` is good enough for the real PID 1 |
 | **M3** | `samgr`, `foundation`, `render_service` start; the first frame reaches the app's Surface (CPU copy); touch arrives through the synthetic input device | The OH system services tolerate the shim; display and input links exist |
 | **M4** | Launcher visible, touch works, an ArkUI app starts through `appspawn` | The system is usable at software-rendering speed |
@@ -225,12 +225,44 @@ Each milestone is useful without the next, and each is testable on a phone.
   `ohgate: ALL OK`), *The sandbox refused the gate* (exit 2, or killed by `SIGSYS` =
   exit 159), *Gate check failed*, *Probe is not in this build*, *Probe timed out* (20 s).
   CI builds the probe and checks that the release APK carries it.
+- `native/ohshim/ohshim.c` — the **M1** syscall shim (about 640 lines, static arm64, built by
+  `native/build-ohshim.sh` with the same flags as the probe and packaged as
+  `lib/arm64-v8a/libohshim.so`). Usage: `ohshim <guest-root> <guest-program> [args...]`.
+  It maps the guest ELF (ET_DYN), and its `PT_INTERP` interpreter (`/lib/ld-musl-aarch64.so.1`)
+  when there is one, at fresh `mmap` addresses; builds the initial guest stack (argc/argv/envp,
+  `AT_PHDR`/`AT_ENTRY`/`AT_BASE`/`AT_RANDOM`, no `AT_SYSINFO_EHDR`); installs a
+  `SECCOMP_RET_TRAP` filter that traps every syscall issued outside its own `PT_LOAD` range
+  (found from `AT_PHDR`); and answers each trap in the `SIGSYS` handler with a raw `svc #0`
+  issued from the shim's own code. Absolute guest paths are rewritten into the guest root
+  (lexically, with `..` clamped at the root); `/proc/`, `/sys/` and the basic `/dev` nodes pass
+  through; `/proc/self/exe` is answered as the guest program so the musl loader and mksh see
+  themselves. Exit codes: 2 usage, 3 load error, 4 gate/setup refused; `OHSHIM_VERBOSE=1` logs
+  every rewritten path to stderr.
+- `Ext4Reader.java` — a small read-only ext4 reader (pure Java) used to pull the guest files
+  out of `files/ohos-image/<root>/images/system.img` on the device: no mount, no root.
+- `NativeGuest.java` — materialises the M1 guest root in `files/oh-native/root`
+  (`system/bin/sh`, `system/lib/ld-musl-aarch64.so.1`, `system/lib64/libc.so`, `lib/…`,
+  `lib64/libc.so`, and the loader's `etc/ld-musl-aarch64.path` and
+  `etc/ld-musl-namespace-aarch64.ini` from the image), then runs
+  `ohshim <root> /system/bin/sh -c "echo hello from OpenHarmony musl"` with a 40 s timeout.
+  Verdicts: *OpenHarmony sh ran without the VM* (exit 0 **and** the guest printed the hello
+  line), *The sandbox refused the shim* (exit 4 or killed by `SIGSYS` = 159), *Guest files are
+  not available*, *Shim is not in this build*, *Native test timed out*, *Native test failed*.
+  A run counts only if the guest's own output appears: exit 0 from the shim alone is not enough.
+- Since **0.2.0-alpha.4** the home screen has a *Native route · M1 prototype* card
+  (**Run native test**) and a *Troubleshooting* card (**Save log file…**) that exports the last
+  gate and native results, device details and QEMU log tail to a user-chosen file.
 
-What is **not** verified: the probe has been compiled, inspected and unit-tested through its
-Java wrapper, but **never executed** — this workspace has no arm64 Android device or runtime.
-Running it from `adb shell` (`/data/local/tmp/ohgate`) tests the mechanism as the `shell`
-user, which is looser than an app; the in-app gate check is the decisive test. No OpenHarmony
-userland has been run through a shim yet; M1–M6 are future work.
+What is **not** verified: M0 is confirmed on hardware (see above). **M1 has not been run on a
+phone yet** — this workspace has no arm64 Android runtime (the x86_64 emulator's ARM translation
+kills static arm64 binaries, exit 139), so `ohshim` has only been cross-compiled, read through
+and tested via its Java wrapper; `Ext4Reader` was verified against the real pinned `system.img`
+on a desktop JVM (extracted files hashed identically to an independent Python reader). The
+known gaps to expect on first hardware runs: the OHOS musl loader's namespace logic (it may
+decide permissions from `/proc/self/cmdline` or `/proc/self/maps`, which still show the host
+side), guest threads (`clone` is forwarded naively and would not return into the guest), and
+syscalls the app sandbox itself refuses (would surface as a per-syscall error or exit 159).
+M2–M6 (init, system services, display, launcher) are future work.
 
 ## 7. Sources
 

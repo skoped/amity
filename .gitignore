@@ -7,8 +7,9 @@ local.properties
 .idea/
 .kotlin/
 
-# ohgate probe build output (native/build-ohgate.sh)
+# ohgate probe and ohshim build output (native/build-ohgate.sh, native/build-ohshim.sh)
 native/ohgate/build/
+native/ohshim/build/
 
 # Fetched third-party QEMU engine (see scripts/fetch-engine.sh)
 app/src/main/jniLibs/

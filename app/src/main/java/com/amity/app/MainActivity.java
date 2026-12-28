@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Insets;
@@ -31,14 +32,20 @@ import com.amity.app.core.AmityConfig;
 import com.amity.app.core.DeviceReport;
 import com.amity.app.core.GateCheck;
 import com.amity.app.core.ImageStore;
+import com.amity.app.core.NativeGuest;
 import com.amity.app.core.Setup;
+import com.amity.app.core.TroubleshootingLog;
 import com.amity.app.core.Vm;
 import com.amity.app.core.VmSettings;
 import com.amity.app.ui.Ui;
 
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 public class MainActivity extends Activity {
 
@@ -59,7 +66,19 @@ public class MainActivity extends Activity {
     private TextView gateDetail;
     private TextView gateOutput;
     private boolean gateRunning;
+    private Button nativeButton;
+    private TextView nativeStatus;
+    private TextView nativeDetail;
+    private TextView nativeOutput;
+    private boolean nativeRunning;
+    private Button logButton;
+    private TextView logStatus;
+    /** Log text waiting for the user to pick a destination in the system file picker. */
+    private String pendingLog;
     private TextView footer;
+
+    private static final int REQ_SAVE_LOG = 4107;
+    private static final String PREFS = "amity_troubleshooting";
 
     private DeviceReport report;
     private boolean askedNotification;
@@ -111,8 +130,10 @@ public class MainActivity extends Activity {
         content.addView(buildSetupCard(), Ui.lpMatchTop(18, this));
         content.addView(buildDeviceCard(), Ui.lpMatchTop(14, this));
         content.addView(buildGateCard(), Ui.lpMatchTop(14, this));
+        content.addView(buildNativeCard(), Ui.lpMatchTop(14, this));
         content.addView(buildVmCard(), Ui.lpMatchTop(14, this));
         content.addView(buildRealityCard(), Ui.lpMatchTop(14, this));
+        content.addView(buildLogCard(), Ui.lpMatchTop(14, this));
         content.addView(buildLinksCard(), Ui.lpMatchTop(14, this));
 
         footer = Ui.text(this,
@@ -283,6 +304,44 @@ public class MainActivity extends Activity {
         return card;
     }
 
+    private View buildNativeCard() {
+        LinearLayout card = Ui.card(this);
+        card.addView(Ui.eyebrow(this, "Native route  ·  M1 prototype", Ui.TEAL));
+        card.addView(Ui.text(this, "Run one OpenHarmony program without the VM", 19, Ui.TEXT, true), Ui.lpMatchTop(8, this));
+
+        TextView body = Ui.text(this,
+                "Runs one unmodified OpenHarmony musl program from the installed image — the system shell, "
+                        + "/system/bin/sh -c \"echo hello from OpenHarmony musl\" — directly as a child of Amity, "
+                        + "with no QEMU and no emulation. A small shim maps the guest program into memory and "
+                        + "answers its system calls through a seccomp trap, rewriting guest paths into a private folder.\n\n"
+                        + "It runs that single guest binary only. OpenHarmony's init, services, graphics and apps do "
+                        + "not run this way yet; those still boot in the virtual machine.",
+                13.5f, Ui.MUTED, false);
+        card.addView(body, Ui.lpMatchTop(9, this));
+
+        nativeButton = Ui.button(this, "Run native test", true);
+        nativeButton.setOnClickListener(v -> runNativeCheck());
+        card.addView(nativeButton, Ui.lpMatchTop(14, this));
+
+        nativeStatus = Ui.text(this, "", 15, Ui.TEXT, true);
+        nativeStatus.setVisibility(View.GONE);
+        card.addView(nativeStatus, Ui.lpMatchTop(12, this));
+
+        nativeDetail = Ui.text(this, "", 12.5f, Ui.MUTED, false);
+        nativeDetail.setVisibility(View.GONE);
+        card.addView(nativeDetail, Ui.lpMatchTop(4, this));
+
+        nativeOutput = Ui.text(this, "", 11.5f, Ui.MUTED, false);
+        nativeOutput.setTypeface(Typeface.MONOSPACE);
+        nativeOutput.setLineSpacing(Ui.dp(this, 2), 1.08f);
+        nativeOutput.setTextIsSelectable(true);
+        nativeOutput.setPadding(Ui.dp(this, 12), Ui.dp(this, 10), Ui.dp(this, 12), Ui.dp(this, 10));
+        nativeOutput.setBackground(Ui.stroke(Ui.BG_DEEP, Ui.BORDER, this, 12));
+        nativeOutput.setVisibility(View.GONE);
+        card.addView(nativeOutput, Ui.lpMatchTop(10, this));
+        return card;
+    }
+
     private View buildVmCard() {
         LinearLayout card = Ui.card(this);
         card.addView(Ui.eyebrow(this, "Virtual machine", Ui.ACCENT));
@@ -313,11 +372,35 @@ public class MainActivity extends Activity {
                         + "• No root, flashing or Android changes. The image lives in Amity's private storage.\n\n"
                         + "• TCG is slow: expect a long first boot and a laggy desktop. Audio, GPU acceleration, "
                         + "camera, sensors and Wi-Fi bridging are not implemented in this alpha.\n\n"
-                        + "• Native execution is researched but not implemented. The gate check above only tests the "
-                        + "syscall-shim mechanism (the iDroid / Droidmony approach) inside Amity's own sandbox; it "
-                        + "does not run OpenHarmony natively.",
+                        + "• Native execution is at milestone M1: the gate check only tests the syscall-shim mechanism "
+                        + "(the iDroid / Droidmony approach), and the native test runs one OpenHarmony binary "
+                        + "(the shell printing a line) inside Amity's own sandbox. It does not run OpenHarmony's "
+                        + "services or desktop natively, and it does not replace the VM.",
                 13.5f, Ui.MUTED, false);
         card.addView(body, Ui.lpMatchTop(9, this));
+        return card;
+    }
+
+    private View buildLogCard() {
+        LinearLayout card = Ui.card(this);
+        card.addView(Ui.eyebrow(this, "Troubleshooting", Ui.ACCENT));
+        card.addView(Ui.text(this, "Save a log for a bug report", 19, Ui.TEXT, true), Ui.lpMatchTop(8, this));
+
+        TextView body = Ui.text(this,
+                "Collects the app version, device details, the last gate check and native test (verdict, exit "
+                        + "code and full output) and the QEMU log tail into one text file. Nothing is uploaded: "
+                        + "you choose where the file goes, and a copy is also kept in Amity's own app folder "
+                        + "(Android/data/com.amity.app/files/logs/amity-log.txt).",
+                13.5f, Ui.MUTED, false);
+        card.addView(body, Ui.lpMatchTop(9, this));
+
+        logButton = Ui.button(this, "Save log file…", false);
+        logButton.setOnClickListener(v -> saveLog());
+        card.addView(logButton, Ui.lpMatchTop(14, this));
+
+        logStatus = Ui.text(this, "", 12, Ui.FAINT, false);
+        logStatus.setVisibility(View.GONE);
+        card.addView(logStatus, Ui.lpMatchTop(10, this));
         return card;
     }
 
@@ -507,6 +590,268 @@ public class MainActivity extends Activity {
             gateOutput.setText(out);
             gateOutput.setVisibility(View.VISIBLE);
         }
+        rememberResult("gate", result.verdict.name(), result.exitCode, result.output);
+    }
+
+    private void runNativeCheck() {
+        if (nativeRunning) return;
+        nativeRunning = true;
+        nativeButton.setEnabled(false);
+        nativeButton.setText("Running native test…");
+        nativeStatus.setVisibility(View.GONE);
+        nativeDetail.setVisibility(View.GONE);
+        nativeOutput.setVisibility(View.GONE);
+
+        final File shim = NativeGuest.shimBinary(new File(getApplicationInfo().nativeLibraryDir));
+        final File root = NativeGuest.guestRoot(this);
+        final File image = NativeGuest.systemImage(this);
+        final boolean installed = ImageStore.isInstalled(this);
+        Thread t = new Thread(() -> {
+            NativeGuest.Result result;
+            if (!shim.isFile()) {
+                result = new NativeGuest.Result(NativeGuest.Verdict.MISSING, -1, "", "");
+            } else if (!installed || image == null || !image.isFile()) {
+                result = new NativeGuest.Result(NativeGuest.Verdict.NO_GUEST_ROOT, -1, "",
+                        installed ? "images/system.img was not found in the installed image"
+                                : "OpenHarmony is not installed yet — run Set up OpenHarmony first");
+            } else {
+                // Reading the guest shell and musl loader out of system.img: a few MB, background only.
+                String err = NativeGuest.materialise(image, root, AmityConfig.OHOS_ASSET_SHA256);
+                result = err == null ? NativeGuest.run(shim, root)
+                        : new NativeGuest.Result(NativeGuest.Verdict.NO_GUEST_ROOT, -1, "", err);
+            }
+            handler.post(() -> showNativeResult(result));
+        }, "ohshim");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void showNativeResult(NativeGuest.Result result) {
+        if (isFinishing() || isDestroyed()) return;
+        nativeRunning = false;
+        nativeButton.setEnabled(true);
+        nativeButton.setText("Run native test again");
+
+        int color;
+        String detail;
+        switch (result.verdict) {
+            case WORKS:
+                color = Ui.OK;
+                detail = "Exit code 0  ·  the unmodified OpenHarmony shell printed the line from the shim's guest; "
+                        + "no QEMU, no emulation. One guest binary only — not OpenHarmony's services.";
+                break;
+            case REFUSED:
+                color = Ui.ERR;
+                detail = result.exitCode == NativeGuest.EXIT_GATE_REFUSED
+                        ? "Exit code 4  ·  the sandbox refused seccomp, or the guest root could not be entered"
+                        : "Exit code " + result.exitCode + "  ·  the shim was killed by SIGSYS (signal 31): a trapped syscall could not be handled";
+                break;
+            case NO_GUEST_ROOT:
+                color = Ui.WARN;
+                detail = result.note.isEmpty()
+                        ? "The OpenHarmony image is not installed, or its system.img has no /system/bin/sh."
+                        : result.note;
+                break;
+            case MISSING:
+                color = Ui.WARN;
+                detail = NativeGuest.SHIM_LIB + " was not found in " + getApplicationInfo().nativeLibraryDir
+                        + ". This build was packaged without the shim.";
+                break;
+            case TIMEOUT:
+                color = Ui.WARN;
+                detail = "No result after " + NativeGuest.TIMEOUT_SECONDS + " seconds; the shim was stopped.";
+                break;
+            default:
+                color = Ui.ERR;
+                detail = result.exitCode >= 0
+                        ? "Exit code " + result.exitCode + "  ·  the shim ran but the guest did not print \"" + NativeGuest.HELLO_LINE + "\""
+                        : "The shim process could not be started";
+                break;
+        }
+        nativeStatus.setText(result.headline());
+        nativeStatus.setTextColor(color);
+        nativeStatus.setVisibility(View.VISIBLE);
+        nativeDetail.setText(detail);
+        nativeDetail.setVisibility(View.VISIBLE);
+
+        String out = result.output == null ? "" : result.output.trim();
+        if (out.isEmpty()) {
+            nativeOutput.setVisibility(View.GONE);
+        } else {
+            nativeOutput.setText(out);
+            nativeOutput.setVisibility(View.VISIBLE);
+        }
+        rememberResult("native", result.verdict.name(), result.exitCode, result.output);
+    }
+
+    // ---- Troubleshooting log -------------------------------------------------------------
+
+    private void rememberResult(String prefix, String verdict, int exitCode, String output) {
+        try {
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                    .putString(prefix + "_verdict", verdict)
+                    .putInt(prefix + "_exit", exitCode)
+                    .putString(prefix + "_output", output == null ? "" : output)
+                    .apply();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private String savedResultSection(String title, String prefix) {
+        SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+        return TroubleshootingLog.section(title, TroubleshootingLog.result(
+                p.getString(prefix + "_verdict", ""), p.getInt(prefix + "_exit", -1),
+                p.getString(prefix + "_output", "")));
+    }
+
+    private String deviceSection() {
+        DeviceReport r = report != null ? report : DeviceReport.collect(this);
+        StringBuilder sb = new StringBuilder();
+        sb.append("Device: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
+                .append(" (").append(Build.DEVICE).append(")\n");
+        sb.append("Android: ").append(Build.VERSION.RELEASE).append(" (API ").append(Build.VERSION.SDK_INT).append(")\n");
+        sb.append("Build display: ").append(Build.DISPLAY).append('\n');
+        sb.append("Supported ABIs: ")
+                .append(Build.SUPPORTED_ABIS == null ? "unknown" : TextUtils.join(", ", Build.SUPPORTED_ABIS)).append('\n');
+        sb.append("RAM: ").append(r.ramLabel()).append('\n');
+        sb.append("App storage: ").append(r.storageLabel()).append('\n');
+        sb.append("CPU cores: ").append(r.cores).append('\n');
+        sb.append("Page size: ").append(r.pageSizeKb).append(" KB\n");
+        sb.append("KVM device accessible: ").append(r.kvmAccessible).append('\n');
+        sb.append("Phantom killer: ").append(r.phantomLabel()).append('\n');
+        for (String b : r.blockers()) sb.append("Blocker: ").append(b).append('\n');
+        for (String w : r.warnings()) sb.append("Warning: ").append(w).append('\n');
+        return sb.toString();
+    }
+
+    private String imageSection() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("Installed: ").append(ImageStore.isInstalled(this)).append('\n');
+        sb.append("Pinned release: ").append(AmityConfig.OHOS_RELEASE).append(" / ").append(AmityConfig.OHOS_ASSET).append('\n');
+        sb.append("Pinned SHA-256: ").append(AmityConfig.OHOS_ASSET_SHA256).append('\n');
+        Map<String, String> m = ImageStore.readMarker(this);
+        for (Map.Entry<String, String> e : m.entrySet()) {
+            sb.append("marker.").append(e.getKey()).append(" = ").append(e.getValue()).append('\n');
+        }
+        File shim = NativeGuest.shimBinary(new File(getApplicationInfo().nativeLibraryDir));
+        sb.append("Shim: ").append(shim.isFile() ? shim.length() + " bytes" : "missing").append('\n');
+        File root = NativeGuest.guestRoot(this);
+        sb.append("Native guest root: ").append(root.getAbsolutePath()).append('\n');
+        String[] rels = {"system/bin/sh", "system/lib/ld-musl-aarch64.so.1", "system/lib64/libc.so",
+                "lib/ld-musl-aarch64.so.1", "lib/libc.so", "lib64/libc.so",
+                "etc/ld-musl-aarch64.path", "etc/ld-musl-namespace-aarch64.ini", ".amity-native-root"};
+        for (String rel : rels) {
+            File f = new File(root, rel);
+            sb.append("  ").append(rel).append(": ").append(f.isFile() ? f.length() + " bytes" : "missing").append('\n');
+        }
+        return sb.toString();
+    }
+
+    private String vmSection() {
+        Vm.State vm = Vm.snapshot();
+        Setup.State s = Setup.snapshot();
+        StringBuilder sb = new StringBuilder();
+        sb.append("running: ").append(vm.running).append("  pid: ").append(vm.pid)
+                .append("  last exit code: ").append(vm.exitCode).append('\n');
+        sb.append("setup: status=").append(s.status).append(" phase=").append(s.phase)
+                .append(" message=").append(s.message).append('\n');
+        String log = Vm.logTail();
+        sb.append("--- QEMU log tail (").append(log.length()).append(" chars) ---\n");
+        sb.append(log.trim().isEmpty() ? "(no QEMU output captured this session)" : log.trim());
+        return sb.toString();
+    }
+
+    /** Builds the full log text; does file IO, call from a background thread. */
+    private String buildLogText() {
+        int code = 0;
+        try {
+            code = getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;
+        } catch (Exception ignored) {
+        }
+        return TroubleshootingLog.render(AmityConfig.APP_VERSION, code, System.currentTimeMillis(),
+                TroubleshootingLog.section("Device", deviceSection()),
+                TroubleshootingLog.section("Image and native files", imageSection()),
+                savedResultSection("Gate check (M0 probe)", "gate"),
+                savedResultSection("Native route (M1, ohshim)", "native"),
+                TroubleshootingLog.section("QEMU virtual machine", vmSection()));
+    }
+
+    /** Writes the copy in the app's external files folder; returns the file or null. */
+    private File writeLogCopy(String text) {
+        try {
+            File dir = getExternalFilesDir("logs");
+            if (dir == null) return null;
+            if (!dir.isDirectory() && !dir.mkdirs()) return null;
+            File f = new File(dir, "amity-log.txt");
+            try (FileOutputStream out = new FileOutputStream(f)) {
+                out.write(text.getBytes(StandardCharsets.UTF_8));
+            }
+            return f;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private void saveLog() {
+        logButton.setEnabled(false);
+        logButton.setText("Collecting log…");
+        Thread t = new Thread(() -> {
+            final String text = buildLogText();
+            final File copy = writeLogCopy(text);
+            handler.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                logButton.setEnabled(true);
+                logButton.setText("Save log file…");
+                pendingLog = text;
+                if (copy != null) {
+                    logStatus.setText("Copy kept at " + copy.getAbsolutePath());
+                    logStatus.setVisibility(View.VISIBLE);
+                }
+                Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType("text/plain");
+                i.putExtra(Intent.EXTRA_TITLE, "amity-log-" + AmityConfig.APP_VERSION + ".txt");
+                try {
+                    startActivityForResult(i, REQ_SAVE_LOG);
+                } catch (ActivityNotFoundException e) {
+                    pendingLog = null;
+                    Toast.makeText(MainActivity.this, copy != null
+                            ? "No file picker on this device. Log kept at " + copy.getAbsolutePath()
+                            : "No file picker on this device.", Toast.LENGTH_LONG).show();
+                }
+            });
+        }, "amity-log");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_SAVE_LOG) return;
+        final String text = pendingLog;
+        pendingLog = null;
+        if (resultCode != RESULT_OK || data == null || data.getData() == null || text == null) return;
+        final Uri uri = data.getData();
+        Thread t = new Thread(() -> {
+            boolean ok = false;
+            String err = "";
+            try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+                if (out == null) throw new java.io.IOException("the file could not be opened for writing");
+                out.write(text.getBytes(StandardCharsets.UTF_8));
+                ok = true;
+            } catch (Exception e) {
+                err = String.valueOf(e.getMessage());
+            }
+            final boolean okf = ok;
+            final String errf = err;
+            handler.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                Toast.makeText(this, okf ? "Log saved" : "Could not save log: " + errf, Toast.LENGTH_LONG).show();
+            });
+        }, "amity-log-save");
+        t.setDaemon(true);
+        t.start();
     }
 
     private void refreshDevice() {

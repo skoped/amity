@@ -44,14 +44,15 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Make scripts executable
-        run: chmod +x gradlew scripts/fetch-engine.sh native/build-ohgate.sh
+        run: chmod +x gradlew scripts/fetch-engine.sh native/build-ohgate.sh native/build-ohshim.sh
 
       - name: Fetch pinned QEMU engine (GPL-2.0, verified by SHA-256)
         run: scripts/fetch-engine.sh
 
-      # The syscall-gate probe is built here, not stored in git: it is packaged as
-      # libohgate.so so Android extracts it into nativeLibraryDir with an executable label.
-      - name: Build ohgate gate probe and package it as libohgate.so
+      # The syscall-gate probe and the M1 shim are built here, not stored in git: they are
+      # packaged as libohgate.so / libohshim.so so Android extracts them into nativeLibraryDir
+      # with an executable label.
+      - name: Build ohgate probe and ohshim, package them as native libs
         run: |
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           if [ -z "${ANDROID_NDK_HOME:-}" ] || [ ! -d "${ANDROID_NDK_HOME:-}" ]; then
@@ -68,9 +69,11 @@ jobs:
           fi
           echo "Using NDK at $ANDROID_NDK_HOME"
           native/build-ohgate.sh
+          native/build-ohshim.sh
           mkdir -p app/src/main/jniLibs/arm64-v8a
           cp native/ohgate/build/ohgate app/src/main/jniLibs/arm64-v8a/libohgate.so
-          ls -l app/src/main/jniLibs/arm64-v8a/libohgate.so
+          cp native/ohshim/build/ohshim app/src/main/jniLibs/arm64-v8a/libohshim.so
+          ls -l app/src/main/jniLibs/arm64-v8a/libohgate.so app/src/main/jniLibs/arm64-v8a/libohshim.so
 
       - name: Run unit tests
         run: ./gradlew testDebugUnitTest --console=plain
@@ -78,10 +81,11 @@ jobs:
       - name: Build debug and release APKs
         run: ./gradlew assembleDebug assembleRelease --console=plain
 
-      - name: Check the release APK carries the probe and the QEMU engine
+      - name: Check the release APK carries the probes and the QEMU engine
         run: |
           LISTING="$(unzip -l app/build/outputs/apk/release/app-release.apk)"
           echo "$LISTING" | grep -q "lib/arm64-v8a/libohgate.so" || { echo "libohgate.so missing from APK"; exit 1; }
+          echo "$LISTING" | grep -q "lib/arm64-v8a/libohshim.so" || { echo "libohshim.so missing from APK"; exit 1; }
           echo "$LISTING" | grep -q "lib/arm64-v8a/libqemu-system-aarch64.so" || { echo "libqemu-system-aarch64.so missing from APK"; exit 1; }
           echo "$LISTING" | grep "lib/arm64-v8a/"
 
@@ -105,7 +109,7 @@ jobs:
           retention-days: 14
 
   probe:
-    name: Build ohgate probe (arm64)
+    name: Build ohgate probe and ohshim (arm64)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -129,14 +133,17 @@ jobs:
           echo "Using NDK at $ANDROID_NDK_HOME"
           echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME" >> "$GITHUB_ENV"
 
-      - name: Build probe (static arm64)
+      - name: Build probe and shim (static arm64)
         run: |
-          chmod +x native/build-ohgate.sh
+          chmod +x native/build-ohgate.sh native/build-ohshim.sh
           native/build-ohgate.sh
+          native/build-ohshim.sh
 
-      - name: Upload probe
+      - name: Upload probe and shim
         uses: actions/upload-artifact@v4
         with:
-          name: ohgate-probe
-          path: native/ohgate/build/ohgate
+          name: native-probes
+          path: |
+            native/ohgate/build/ohgate
+            native/ohshim/build/ohshim
           retention-days: 14

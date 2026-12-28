@@ -4,7 +4,7 @@ package com.amity.app.core;
 public final class AmityConfig {
     private AmityConfig() {}
 
-    public static final String APP_VERSION = "0.2.0-alpha.3";
+    public static final String APP_VERSION = "0.2.0-alpha.4";
 
     // OpenHarmony QEMU image: https://github.com/harmony-contrib/ohos-qemu
     public static final String OHOS_REPO = "harmony-contrib/ohos-qemu";
