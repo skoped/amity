@@ -13,7 +13,9 @@ QEMU engine.
 **Status:** `0.2.0-alpha.3` — early developer preview. `0.2.0-alpha.3` fixes the gate probe's
 final trap count: the guest code section holds four syscalls, but `ohgate.c` expected five traps,
 so on a physical arm64 phone (user report, 28 December 2026) the probe installed the gate,
-trapped and forwarded every guest syscall, and still reported `FAILED`. `0.2.0-alpha.2` fixed a
+trapped and forwarded every guest syscall, and still reported `FAILED`. With `0.2.0-alpha.3`
+the same phone reports **Gate works inside Amity's sandbox** (exit code 0, `ohgate: ALL OK`).
+`0.2.0-alpha.2` fixed a
 startup crash that stopped `0.1.0-alpha.1` and `0.2.0-alpha.1` from opening at all
 (`getWindow().getInsetsController()` was called in `onCreate` before `setContentView()`, so the
 window's decor view did not exist yet — a `NullPointerException` on Android 11+). New in
@@ -63,7 +65,7 @@ QEMU is a real, executed Linux binary; the guest CPU is emulated by QEMU's TCG i
 | Debug and release APK build | **Pass**; release APK is signed with the Android debug key (see below) |
 | APK content | Verified: probe (`lib/arm64-v8a/libohgate.so`) and engine binary present, 34 keymaps, `extractNativeLibs=true`, arm64-v8a only, expected permissions and foreground-service types |
 | App launch and home screen | **Pass** — on an Android 15 (API 35) x86_64 emulator with ARM translation (that run is how the startup crash in `0.1.0-alpha.1` / `0.2.0-alpha.1` was found and confirmed fixed), and on a physical arm64 phone running `0.2.0-alpha.2` (user report, 28 Dec 2026) |
-| Gate check result | **Mechanism verified on a physical arm64 phone; the pass verdict is expected but not yet re-run.** With `0.2.0-alpha.2` on the user's phone (28 Dec 2026, user report) the probe ran inside the app sandbox and every individual check passed: gate installed, guest write/getpid/getuid/unused trapped and forwarded, guest getpid equal to host, host getpid untrapped, unknown syscall answered `-ENOSYS`. The run was still reported as *Gate check failed* only because the probe's final total expected 5 traps where the 4-syscall guest section can only produce 4; `0.2.0-alpha.3` corrects that count. On the x86_64 emulator the card runs and reports correctly, but the arm64 probe is executed through ARM translation and dies inside the translator (exit 139, no output), which says nothing about a real phone |
+| Gate check result | **Pass on a physical arm64 phone** (user report, 28 Dec 2026): with `0.2.0-alpha.3` the probe installed its `SECCOMP_RET_TRAP` gate inside Amity's app sandbox without root, trapped and forwarded guest write/getpid/getuid/unused, guest getpid equalled host getpid, host getpid was untrapped, the unknown syscall returned `-ENOSYS`, and the card reported *Gate works inside Amity's sandbox* (exit code 0, `ohgate: ALL OK`, 4 traps). `0.2.0-alpha.2` had shown the same passing checks but misreported them as failed because its total expected 5 traps. On the x86_64 emulator the arm64 probe is executed through ARM translation and dies inside the translator (exit 139, no output), which says nothing about a real phone |
 | Running on a physical arm64 phone | **Partially verified** (user report, 28 Dec 2026): `0.2.0-alpha.2` installs, opens, runs the gate check, and the bundled QEMU VM starts and shows the OpenHarmony splash screen. Reaching the guest desktop has not been confirmed |
 | OpenHarmony reaching the desktop / touch / keyboard input in the guest | **Not verified** |
 | Upstream image "boot tested" | **No.** The image's own manifest sets `new_package_boot_tested`, `runtime_behavior_tested` and `first_artifact_behavior_gate_passed` to `false`, and the ohos-qemu README says runtime validation for the migrated source graph is deferred |
